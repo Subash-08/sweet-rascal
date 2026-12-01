@@ -1,0 +1,36 @@
+# Sweet Rascal manual test guide
+
+Use the demo or a staging database with one Owner and one Staff account. Keep two signed-in devices available. Use sample customers and test amounts. Record the order or bill number, role, device, expected result and actual result for each failure.
+
+## Run one complete service
+
+| Step | What to do | Expected result |
+| --- | --- | --- |
+| 1. Sign in | Open the app on a phone as Staff and on a desktop as Owner. Check mobile More, bottom navigation, desktop sidebar, profile and Settings. | Each role sees its own features. Staff cannot open Reports or change restaurant tax. |
+| 2. Prepare the menu | Add a test dish to an existing category as Staff. As Owner, edit its price and mark another dish sold out. Add a table or edit an available one. | The new dish appears in search. Newly added lines use the latest price. Sold-out dishes cannot be added. |
+| 3. Find a customer | Search by name or phone. Create a test customer with a phone note and an additional contact. Open the customer profile and verify the history area. | Search finds the right customer. Private notes are visible only to Owner. A shared number requires confirmation. |
+| 4. Start dine-in | Choose an available table, select a customer, add a dish and a note, then add a custom dish or change a price with a reason. Save a draft, leave the page, and resume. | The saved draft keeps its dishes and notes. The table and guest count are correct. |
+| 5. Serve and hand over | Take the order, assign a waiter, mark food served, then send it to Billing Desk. Try a table move during service. | Orders and Dining tables reflect the latest status. Billing Desk can open the ticket. |
+| 6. Settle | In Checkout, review dishes and GST. Try a fixed or percentage price adjustment. If the adjustment exceeds the Staff limit, approve it as Owner. Record a split payment using Cash and UPI or Card. | Applying the adjustment updates tax and balance. Each payment appears once. Issue bill becomes available at zero balance. |
+| 7. Issue and share | Issue the bill. Open it from Bills and the customer profile. Download colour and black-and-white PDFs. Print on A4 and open the intended WhatsApp chat. | Bill number, guest, tax, item totals and payments match. Attach the downloaded PDF manually. The table remains occupied until departure. |
+| 8. Finish dining | Confirm departure and check Dining tables. Separately test **Unpaid departure** on a new test order. | Normal departure frees the table. Unpaid departure also frees the table and keeps the outstanding amount. |
+| 9. Phone pre-order | Start a phone pre-order with guest name, date and time. Save as upcoming, choose a table on arrival, mark arrived, serve and settle. Cancel a separate unpaid pre-order. | The reservation does not take over an occupied table. New advance payments and new parcel orders are outside the current flow. |
+| 10. Room guest food | Open a bill for a room and customer. Save breakfast as a draft, then save the meal. Record part of the amount. Add lunch and dinner, including a meal on another date if practical. Mark food served and finish dining. Settle and issue. | Drafts contribute nothing until saved. Partial payments reduce the balance. Finishing dining releases the table. The invoice groups dishes by date and meal and appears once in Sales. |
+| 11. Start another room bill | From the issued room account, choose New food bill for the same guest. | The new bill starts without the earlier meals or payments. The earlier invoice stays accessible. |
+| 12. Correct and refund | As Owner, correct a dish price or add a discount to an issued bill. For room food, choose the correct meal when adding a dish. Record a separate partial refund. Open the original copy and check the correction history. | Every adjustment has a reason. The corrected bill and money movement agree. Staff cannot perform these operations. |
+| 13. Reconcile and export | In Overview, Reports, Bills, Payments and Activity, filter by date and service. Compare totals with the invoice and payment entries. Download filtered CSV and Excel files and open them. | The room invoice appears once. Refund dates and payment dates match the actions. The exported records match the filters. |
+| 14. Review settings and integrations | Change the GST per component in the demo. Compare an existing bill to a newly created order. Test the install prompt, sign-out, reduced motion and loss of connection. If Google Contacts is configured, test an account you control and check the main and additional numbers on the phone. | New orders use the saved GST rate. Existing bills keep theirs. Protected pages require sign-in. The offline screen appears during a disconnect. Google sync status matches what happened. |
+
+## Five edge cases to run deliberately
+
+1. **Refund after a correction.** With a ₹100 paid invoice, refund ₹20. Correct the new total to ₹90 and record the ₹10 additional collection. Reopen the refund form and select Full refund. It should show **₹90**. Confirm once and verify no amount remains available. Open the original invoice to check that it is still available.
+2. **Reverse an open payment in both workflows.** On a regular order and a room food bill, record ₹50 as Staff. Verify Staff cannot reverse it. As Owner, reverse it and enter a reason. Check that the balance increases by ₹50 and Payments shows both a ₹50 collection and a −₹50 reversal. Check Activity and the export. Then collect a replacement payment and issue the correct bill.
+3. **Lose the reply and reload.** On staging, ask a tester to drop the payment response after the save has reached the server. Reload the same browser, reopen checkout and use **Check or retry payment**. Exactly one payment should appear. Repeat with the request lost before reaching the server. Retrying should either record it once or ask you to review if another device changed the bill. Repeat on Room guest food.
+4. **Protect a table in use.** Put two room guests on a table. From another device, try assigning a regular order to that table, reducing its capacity to one or deleting it through the available table management flow. Those changes should be blocked. Finish dining, then verify the table can be reused. Repeat the collision with two room accounts.
+5. **Close a long or disputed bill.** Add enough room meal items to span two A4 pages. Leave a draft open and try issuing. Save or remove the draft, settle, and issue again. A retry must preserve one bill number. Print both pages and verify meal headings, continuity, and totals on the last page. Then perform a correction dated after issuance and record how the original day appears in Reports for the accounting review.
+
+## Before a production pilot
+
+- Verify physical A4 printing, WhatsApp and Google Contacts on the devices staff actually use. Check phone keyboard behaviour when payment fields and buttons are visible.
+- Agree how later corrections should be dated and presented in Sales with the restaurant’s accountant. The current app still shows corrected totals on the original issue date.
+- Confirm account recovery, error alerts and a tested database restore. Agree on a manual procedure during outages. The installed app currently depends on an internet connection to complete billing.

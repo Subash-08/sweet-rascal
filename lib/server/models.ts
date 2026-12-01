@@ -22,6 +22,7 @@ sessionSchema.index({ userId: 1 });
 const companionSchema = new Schema({
   id: { type: String, required: true }, name: { type: String, required: true },
   phone: { type: String, required: true }, saveToGoogle: { type: Boolean, default: false },
+  googleMode: { type: String, enum: ['grouped', 'separate', 'none'] },
 }, { _id: false });
 const customerSchema = new Schema({
   _id: { type: String, required: true }, name: { type: String, required: true },
@@ -65,15 +66,20 @@ const auditSchema = new Schema({
 // concurrency fields live outside the snapshot so MongoDB can index them.
 const catalogSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, revision: { type: Number, default: 0 } }, options);
 const orderSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, status: String, table: String,
-  requestId: String, occupied: Boolean, revision: { type: Number, default: 0 } }, options);
+  room: Schema.Types.Mixed, roomTables: [String], requestId: String, occupied: Boolean, revision: { type: Number, default: 0 } }, options);
 orderSchema.index({ requestId: 1 }, { unique: true, sparse: true });
 orderSchema.index({ occupied: 1, table: 1 });
+orderSchema.index({ roomTables: 1 });
+orderSchema.index({ 'room.date': -1, status: 1 }, { sparse: true });
+const roomCommandSchema = new Schema({ _id: String, signature: String, orderId: String, expiresAt: Date }, options);
+roomCommandSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 orderSchema.index({ status: 1, updatedAt: -1 });
 orderSchema.index({ 'payload.guestId': 1, status: 1 });
 orderSchema.index({ 'payload.events.at': -1 });
 orderSchema.index({ 'payload.payments.date': -1 });
 orderSchema.index({ 'payload.advance.date': -1 });
-const invoiceSchema = new Schema({ _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true } }, options);
+const invoiceSchema = new Schema({ _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true },
+  correctedPayload: Schema.Types.Mixed, correctionVersion: { type: Number, default: 0 }, corrections: { type: [Schema.Types.Mixed], default: [] } }, options);
 invoiceSchema.index({ orderId: 1 }, { unique: true });
 invoiceSchema.index({ date: -1, _id: -1 });
 invoiceSchema.index({ 'payload.order.guestId': 1, date: -1, _id: -1 });
@@ -85,7 +91,19 @@ auditSchema.index({ at: -1, _id: -1 });
 auditSchema.index({ entityId: 1, at: -1 });
 
 function registered<T>(name: string, schema: Schema<T>): Model<T> {
-  return (models[name] as Model<T> | undefined) ?? model<T>(name, schema);
+  const existing = models[name] as Model<T> | undefined;
+  if (!existing) return model<T>(name, schema);
+  // Next.js hot reload keeps Mongoose models alive after this module changes.
+  // Add new fields to that cached schema before strict updates use them.
+  if (process.env.NODE_ENV !== 'production') {
+    for (const path of Object.keys(schema.obj)) {
+      const cached = existing.schema.path(path);
+      if (!cached || cached.instance !== schema.path(path)?.instance) {
+        existing.schema.add(schema.pick([path], { _id: false, timestamps: false }));
+      }
+    }
+  }
+  return existing;
 }
 export const UserModel = registered<InferSchemaType<typeof userSchema>>('RestaurantUser', userSchema);
 export const SessionModel = registered<InferSchemaType<typeof sessionSchema>>('RestaurantSession', sessionSchema);
@@ -97,19 +115,20 @@ export const AttemptModel = registered<InferSchemaType<typeof attemptSchema>>('R
 export const AuditModel = registered<InferSchemaType<typeof auditSchema>>('RestaurantAudit', auditSchema);
 export const CatalogModel = registered<InferSchemaType<typeof catalogSchema>>('RestaurantCatalog', catalogSchema);
 export const OrderModel = registered<InferSchemaType<typeof orderSchema>>('RestaurantOrder', orderSchema);
+export const RoomCommandModel = registered('RestaurantRoomCommand', roomCommandSchema);
 export const InvoiceModel = registered<InferSchemaType<typeof invoiceSchema>>('RestaurantInvoice', invoiceSchema);
 export const RefundModel = registered<InferSchemaType<typeof refundSchema>>('RestaurantRefund', refundSchema);
 export const CounterModel = registered<InferSchemaType<typeof counterSchema>>('RestaurantCounter', counterSchema);
 
 let readIndexes: Promise<void> | undefined;
 export function ensureReadIndexes() {
-  readIndexes ??= Promise.all([OrderModel, InvoiceModel, RefundModel].map(model => model.createIndexes())).then(() => {})
+  readIndexes ??= Promise.all([OrderModel, InvoiceModel, RefundModel, RoomCommandModel].map(model => model.createIndexes())).then(() => {})
     .catch(error => { readIndexes = undefined; throw error; });
   return readIndexes;
 }
 
 /** Only add declared indexes. Existing indexes are never dropped automatically. */
 export async function ensureIndexes() {
-  await Promise.all([UserModel, SessionModel, CustomerModel, BusinessModel, IntegrationModel, LockModel, AttemptModel, AuditModel, CatalogModel, OrderModel, InvoiceModel, RefundModel, CounterModel]
+  await Promise.all([UserModel, SessionModel, CustomerModel, BusinessModel, IntegrationModel, LockModel, AttemptModel, AuditModel, CatalogModel, OrderModel, InvoiceModel, RefundModel, CounterModel, RoomCommandModel]
     .map(async model => model.createIndexes()));
 }

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Banknote, Check, CreditCard, HandCoins, Minus, Pencil, Percent, Plus, Smartphone, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Banknote, Check, CreditCard, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
+import { hasPendingPayment } from '../lib/payment-retry';
 import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, totals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
@@ -17,9 +18,7 @@ export function Totals({ order, taxRate, paid }: { order: Visit; taxRate: number
     {saving > 0 && <div><dt>Discount</dt><dd>−{rupees(saving, true)}</dd></div>}
     <div><dt>CGST ({taxRate}%)</dt><dd>{rupees(tax, true)}</dd></div>
     <div><dt>SGST ({taxRate}%)</dt><dd>{rupees(tax, true)}</dd></div>
-    <div className="total-line"><dt>Grand total</dt><dd>{rupees(total, true)}</dd></div>
-    {!!order.tip && <><div><dt>Voluntary tip</dt><dd>{rupees(order.tip, true)}</dd></div>
-      <div className="total-line"><dt>Total with tip</dt><dd>{rupees(total + order.tip, true)}</dd></div></>}
+    <div className="total-line"><dt>Grand total</dt><dd>{rupees(total + (order.tip ?? 0), true)}</dd></div>
     {advance > 0 && <div><dt>Advance · {order.advance?.method}</dt><dd>{rupees(advance, true)}</dd></div>}
     {paid !== undefined && <div><dt>Payments at checkout</dt><dd>{rupees(paid, true)}</dd></div>}
     {(advance > 0 || paid !== undefined) && <div className="total-line"><dt>Balance due</dt><dd>{rupees(Math.max(0, total + (order.tip ?? 0) - advance - (paid ?? 0)), true)}</dd></div>}
@@ -58,8 +57,6 @@ export function OrderEditor({
   const [step, setStep] = useState<'dishes' | 'visit'>('dishes');
   const [mobilePane, setMobilePane] = useState<'menu' | 'order'>(atBillingDesk && order.items.length ? 'order' : 'menu');
   const workspacePane = useRef<HTMLDivElement>(null);
-  const [advance, setAdvance] = useState(order.advance ? String(order.advance.amount / 100) : '');
-  const [advanceMethod, setAdvanceMethod] = useState<Method>(order.advance?.method ?? 'UPI');
   const [dishEditor, setDishEditor] = useState<Line | 'special'>();
   const [confirmLeft, setConfirmLeft] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -83,16 +80,14 @@ export function OrderEditor({
   const itemCount = order.items.reduce((count, line) => count + line.quantity, 0);
   const outstandingDishes = order.items.some(line => line.quantity > (line.servedQuantity ?? 0));
   const served = itemCount > 0 && !outstandingDishes;
-  const advanceAmount = advance.trim() ? parseMoney(advance) : 0;
+  const advanceAmount = order.advance?.amount ?? 0;
   const preview: Visit = {
     ...order,
     kind: parcel ? 'Parcel' : 'Dine-in',
     table: order.table,
     guestPhone: guestPhone.trim(),
     pickupTime: parcel ? order.pickupTime ?? (order.time || undefined) : order.pickupTime,
-    advance: advanceAmount > 0 ? {
-      amount: advanceAmount, method: advanceMethod, date: order.advance?.date ?? serviceDay(),
-    } : undefined,
+    advance: order.advance,
   };
   const paid = sumPayments(order.payments ?? []);
   const total = totals(order.items, order.taxRate ?? data.business.taxRate, order.discount).total + (order.tip ?? 0);
@@ -263,18 +258,6 @@ export function OrderEditor({
     </div>
 
     <section className="panel ow-context" aria-label="Order setup">
-      <Field label="Service type"><select value={parcel ? 'Parcel' : 'Dine-in'} onChange={event => {
-        const kind = event.target.value as Visit['kind'];
-        patch({
-          kind,
-          table: kind === 'Parcel' ? '' : order.table,
-          covers: kind === 'Parcel' ? 0 : order.covers || 2,
-          extraCovers: kind === 'Parcel' ? undefined : order.extraCovers,
-        });
-      }}><option>Dine-in</option><option>Parcel</option></select></Field>
-      <Field label="How did they order?"><select value={order.source} onChange={event => patch({
-        source: event.target.value as Visit['source'],
-      })}><option>Walk-in</option><option value="Phone pre-order">Phone</option><option>Online</option></select></Field>
       {parcel ? <Field label="Reference table (optional)"><select value={order.table} onChange={event => patch({ table: event.target.value })}>
         <option value="">No table</option>
         {data.tables.map(table => <option key={table.id} value={table.id}>{table.name}</option>)}
@@ -368,9 +351,6 @@ export function OrderEditor({
               if (key === 'hometown' || key === 'pet' || key === 'breed') delete autoFilled.current[key];
               patch({ [key]: event.target.value });
             }} /></Field>)}
-          <Field label="Guest type"><select value={order.guestType ?? ''} onChange={event => patch({ guestType: event.target.value })}>
-            <option value="">Unspecified</option><option>Room guest</option><option>Walk-in</option><option>Phone pre-order</option>
-          </select></Field>
           <Field label="Relationship"><select value={order.relationship ?? ''} onChange={event => patch({ relationship: event.target.value })}>
             {['', 'Solo', 'Family', 'Friends', 'Girl Friend / ’s', 'Companion'].map(value => <option key={value} value={value}>{value || 'Unspecified'}</option>)}
           </select></Field>
@@ -380,23 +360,6 @@ export function OrderEditor({
           <label className="ow-check"><input type="checkbox" checked={order.blacklist ?? false}
             onChange={event => patch({ blacklist: event.target.checked })} /> Blacklist</label>
           <Field label="Visit notes" wide><textarea rows={3} value={order.notes} onChange={event => patch({ notes: event.target.value })} /></Field>
-        </div>
-        <h2>Advance</h2>
-        <div className="ow-fields">
-          <Field label="Advance received (₹)"><input inputMode="decimal" placeholder="0.00" value={advance}
-            onChange={event => {
-              const value = event.target.value;
-              setAdvance(value);
-              const amount = parseMoney(value);
-              patch({ advance: amount > 0 ? { amount, method: advanceMethod, date: order.advance?.date ?? serviceDay() } : undefined });
-            }} /></Field>
-          <Field label="Method"><select value={advanceMethod} onChange={event => {
-            const method = event.target.value as Method;
-            setAdvanceMethod(method);
-            if (order.advance) patch({ advance: { ...order.advance, method } });
-          }}>
-            {methods.map(method => <option key={method}>{method}</option>)}
-          </select></Field>
         </div>
       </section>}
 
@@ -547,29 +510,28 @@ function DiscountEditor({ discount, role, limit, stale, close, save }: {
   </Dialog>;
 }
 
-export function Checkout({ order, taxRate, role, staffDiscountLimit, close, complete, onPaymentsChange, onTipChange, onDiscountChange, onLineChange }: {
+export function Checkout({ order, taxRate, role, staffDiscountLimit, close, complete, onPayment, connected, onDiscountChange, onLineChange }: {
   order: Visit;
   taxRate: number;
   role: Role;
   staffDiscountLimit: number;
   close: () => void;
   complete: (payments: Payment[]) => SaveResult;
-  onPaymentsChange?: (payments: Payment[]) => SaveResult;
-  onTipChange: (amount: number, payments?: Payment[]) => SaveResult;
+  connected?: boolean;
+  onPayment: (action?: { type: 'payment'; amount: number; method: Method } | { type: 'reverse-payment'; index: number; reason: string }) => Promise<Payment[]>;
   onDiscountChange: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>, approve?: boolean) => SaveResult;
   onLineChange: (line: Line) => SaveResult;
 }) {
   const [method, setMethod] = useState<Method>('UPI');
   const [payments, setPayments] = useState<Payment[]>(order.payments ?? []);
   const [amount, setAmount] = useState('');
-  const [tipEntry, setTipEntry] = useState(order.tip ? (order.tip / 100).toFixed(2) : '');
-  const [tipError, setTipError] = useState('');
   const [error, setError] = useState('');
   const [issued, setIssued] = useState(false);
+  const [reverseReason, setReverseReason] = useState('');
+  const [recovery, setRecovery] = useState(() => Boolean(connected && hasPendingPayment(order.id)));
   const [removeIndex, setRemoveIndex] = useState<number>();
   const [priceLine, setPriceLine] = useState<Line>();
   const [discountEditor, setDiscountEditor] = useState(false);
-  const [tipPayment, setTipPayment] = useState<{ amount: number; tip: number; method: Method }>();
   const issueLock = useRef(false);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
@@ -585,29 +547,27 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
   const staleDiscount = Boolean(order.discount && order.discount.subtotal !== subtotal);
   const discountBlocked = Boolean(order.discount?.pending || staleDiscount);
   const remaining = billTotal + (order.tip ?? 0) - (order.advance?.amount ?? 0) - paid;
-  const draftTip = tipEntry.trim() ? parseMoney(tipEntry) : 0;
-  const tipChanged = draftTip !== (order.tip ?? 0);
   const enteredAmount = amount.trim() ? parseMoney(amount) : 0;
-  const tipFromPayment = enteredAmount + paid + (order.advance?.amount ?? 0) - billTotal;
-  const canUseDifference = Number.isSafeInteger(enteredAmount) && enteredAmount > 0 && tipFromPayment > 0 &&
-    tipFromPayment !== (order.tip ?? 0) && !tipChanged && !discountBlocked;
+  const overpayment = enteredAmount > remaining;
+  const cashChange = method === 'Cash' && overpayment;
   const parcel = order.kind === 'Parcel';
   const invalidOrder = !order.items.length || (!parcel && !order.table);
-  const canIssue = remaining === 0 && !tipChanged && !discountBlocked && !invalidOrder && !issued && order.status !== 'Billed' && order.status !== 'Cancelled';
+  const canIssue = !recovery && remaining === 0 && !discountBlocked && !invalidOrder && !issued && order.status !== 'Billed' && order.status !== 'Cancelled';
   const guests = order.covers + (order.extraCovers ?? 0);
   const description = [order.guest || 'Guest', parcel ? 'Parcel' : `${guests} ${guests === 1 ? 'guest' : 'guests'}`].join(' · ');
 
-  async function changePayments(next: Payment[]) {
-    if (await persist(() => onPaymentsChange?.(next))) { setPayments(next); return true; }
-    return false;
+  async function changePayment(action?: Parameters<typeof onPayment>[0]) {
+    const success = await persist(async () => { setPayments(await onPayment(action)); });
+    setRecovery(Boolean(connected && hasPendingPayment(order.id)));
+    return success;
   }
 
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (discountBlocked || tipChanged) return;
-    const paise = amount.trim() ? parseMoney(amount) : remaining;
+    if (discountBlocked) return;
+    const paise = amount.trim() ? cashChange ? remaining : enteredAmount : remaining;
     if (!(paise > 0 && paise <= remaining)) { setError('Enter a payment amount up to the remaining balance.'); return; }
-    if (await changePayments([...payments, { amount: paise, method, date: serviceDay() }])) setAmount('');
+    if (await changePayment({ type: 'payment', amount: paise, method })) setAmount('');
   }
 
   async function issue() {
@@ -629,34 +589,23 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
         <ul>{order.items.map(line => <li key={line.id}><span>{line.quantity} × {line.name}<small className="checkout-unit">{rupees(line.price, true)} each</small></span><div className="checkout-line-actions"><b>{rupees(line.quantity * line.price, true)}</b><button className="text-button" aria-label={'Edit price for ' + line.name} onClick={() => setPriceLine(line)}><Pencil size={14} aria-hidden="true" /> Edit price</button></div></li>)}</ul>
       </details>
       <div className="checkout-discount">
-        <button className="btn secondary" onClick={() => setDiscountEditor(true)}><Percent size={16} aria-hidden="true" /> {order.discount ? 'Review discount' : 'Add discount'}</button>
+        <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>
         {order.discount && <p className="hint">{staleDiscount ? 'Dish total changed. Review the discount before payment.' : order.discount.pending ? 'Waiting for owner approval. Payment is paused.' : 'Discount applied' + (order.discount.approver ? ' · Approved by ' + order.discount.approver : '')}</p>}
       </div>
       <Totals order={order} taxRate={taxRate} paid={paid} />
       </section>
       <section className="ow-checkout-payment" aria-label="Payment">
-      <form className="ow-tip-form" onSubmit={async event => {
-        event.preventDefault();
-        if (!Number.isFinite(draftTip)) { setTipError('Enter a valid tip with up to two decimal places.'); return; }
-        if (billTotal + draftTip < paid + (order.advance?.amount ?? 0)) {
-          setTipError('Correct the recorded payments before reducing the tip.'); return;
-        }
-        if (await persist(() => onTipChange(draftTip))) { setTipError(''); setAmount(''); }
-      }}>
-        <Field label="Voluntary tip (₹)"><input inputMode="decimal" placeholder="0.00" value={tipEntry} onChange={event => { setTipEntry(event.target.value); setTipError(''); }} /></Field>
-        <button className="btn secondary" disabled={!tipChanged}>Apply tip</button>
-        {tipError && <p className="error" role="alert">{tipError}</p>}
-      </form>
       {payments.length > 0 && <section aria-label="Recorded payments">
         <h3>Recorded payments</h3>
         {payments.map((payment, index) => <div className="payment-row" key={index}>
           <Check size={16} aria-hidden="true" /><span>{payment.method}</span><b>{rupees(payment.amount, true)}</b>
-          <button className="icon-button" aria-label={`Remove ${payment.method} payment of ${rupees(payment.amount, true)}`}
-            onClick={() => setRemoveIndex(index)}><Trash2 size={15} /></button>
+          {role === 'Owner' && !recovery && <button className="icon-button" aria-label={`Reverse ${payment.method} payment of ${rupees(payment.amount, true)}`}
+            onClick={() => { setReverseReason(''); setRemoveIndex(index); }}><Trash2 size={15} /></button>}
         </div>)}
       </section>}
       {remaining === 0 && !invalidOrder && <p className="ow-paid" role="status"><Check size={16} /> Balance settled</p>}
-      {remaining > 0 && !invalidOrder && <form onSubmit={record} className="ow-payment-form">
+      {recovery && <div className="ow-confirm"><p>Check the previous payment before recording another.</p><button type="button" className="btn primary" disabled={saving} onClick={() => void changePayment()}>Check or retry payment</button></div>}
+      {remaining > 0 && !invalidOrder && !recovery && <form onSubmit={record} className="ow-payment-form">
         <h3>Record payment</h3>
         <div className="pay-methods" role="group" aria-label="Payment method">
           {methods.map(name => {
@@ -668,16 +617,11 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
         <Field label="Payment amount (₹)"><input inputMode="decimal" placeholder={(remaining / 100).toFixed(2)} value={amount} onChange={event => { setAmount(event.target.value); setError(''); }} /></Field>
         <div className="ow-payment-actions">
           <button type="button" className="btn secondary" onClick={() => setAmount((remaining / 100).toFixed(2))}>Use remaining balance</button>
-          <button className="btn primary" disabled={tipChanged || discountBlocked}>{amount.trim() ? 'Record payment' : 'Record full balance'}</button>
+          <button className="btn primary" disabled={discountBlocked || overpayment && !cashChange}>{cashChange ? 'Record balance after change' : amount.trim() ? 'Record payment' : 'Record full balance'}</button>
         </div>
-        {canUseDifference && <div className="ow-change-tip">
-          <div><strong>{rupees(enteredAmount, true)} received</strong><p>{order.tip ? 'Set the total tip to ' : 'Tip from the difference: '}{rupees(tipFromPayment, true)}{order.tip ? ' (currently ' + rupees(order.tip, true) + ')' : ''}.</p></div>
-          <button type="button" className="btn secondary" onClick={() => setTipPayment({ amount: enteredAmount, tip: tipFromPayment, method })}>
-            <HandCoins size={17} aria-hidden="true" /> Use difference as tip
-          </button>
-          <small>Confirm with the customer before adding a tip.</small>
-        </div>}
-        {enteredAmount > remaining && !tipChanged && <p className="hint">Extra received: {rupees(enteredAmount - remaining, true)}. Return it to the customer, or use the difference as a tip with their agreement.</p>}
+        {overpayment && <p className="hint" role="status">{cashChange
+          ? 'Give ' + rupees(enteredAmount - remaining, true) + ' back in change. Only the balance due will be recorded.'
+          : 'The amount exceeds the balance by ' + rupees(enteredAmount - remaining, true) + '. Correct the amount before recording it.'}</p>}
       </form>}
       {remaining < 0 && <p className="error" role="alert">Recorded amount exceeds the bill by {rupees(-remaining, true)}. Correct the payments or advance before issuing.</p>}
       {invalidOrder && <p className="error" role="alert">Add dishes and select a dining table for dine-in before issuing the bill.</p>}
@@ -688,17 +632,6 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
         <button className="btn primary" disabled={!canIssue} onClick={issue}>{issued ? 'Bill issued' : 'Issue bill'} <ArrowRight size={16} /></button>
       </div>
     </div>
-    {tipPayment && <Dialog title="Confirm tip and payment" close={() => setTipPayment(undefined)}>
-      <p>Record {rupees(tipPayment.amount, true)} by {tipPayment.method} and set the total voluntary tip to {rupees(tipPayment.tip, true)}?</p>
-      {!!order.tip && <p className="hint">This replaces the existing {rupees(order.tip, true)} tip.</p>}
-      <div className="dialog-actions"><button className="btn secondary" onClick={() => setTipPayment(undefined)}>Go back</button>
-        <button className="btn primary" disabled={saving} onClick={async () => {
-          const next = [...payments, { amount: tipPayment.amount, method: tipPayment.method, date: serviceDay() }];
-          if (!await persist(() => onTipChange(tipPayment.tip, next))) return;
-          setPayments(next); setTipEntry((tipPayment.tip / 100).toFixed(2));
-          setAmount(''); setError(''); setTipError(''); setTipPayment(undefined);
-        }}>Confirm tip and record payment</button></div>
-    </Dialog>}
     {priceLine && <DishEditor line={priceLine} priceOnly close={() => setPriceLine(undefined)} save={async line => {
       const problem = await onLineChange(line);
       if (problem) return problem;
@@ -710,13 +643,15 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
         if (problem) return problem;
         setDiscountEditor(false); setAmount(''); setError('');
       }} />}
-    {removeIndex !== undefined && <Dialog title="Remove recorded payment?" close={() => setRemoveIndex(undefined)}>
-      <p className="ow-confirm">The amount will be added back to the balance due.</p>
+    {removeIndex !== undefined && <Dialog title="Reverse recorded payment?" close={() => setRemoveIndex(undefined)}>
+      <p className="ow-confirm">Return the money if it was collected. The original payment stays in Payments and the amount becomes due again.</p>
+      <Field label="Reason for reversal"><input value={reverseReason} maxLength={240} onChange={event => setReverseReason(event.target.value)} /></Field>
+      {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button className="btn secondary" onClick={() => setRemoveIndex(undefined)}>Keep payment</button>
-        <button className="btn danger" disabled={saving} onClick={async () => {
-          if (await changePayments(payments.filter((_, index) => index !== removeIndex))) setRemoveIndex(undefined);
-        }}>Remove payment</button>
+        <button className="btn danger" disabled={saving || recovery || !reverseReason.trim()} onClick={async () => {
+          if (await changePayment({ type: 'reverse-payment', index: removeIndex, reason: reverseReason.trim() }) || hasPendingPayment(order.id)) setRemoveIndex(undefined);
+        }}>Reverse payment</button>
       </div>
     </Dialog>}
   </Dialog>;

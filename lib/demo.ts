@@ -1,11 +1,11 @@
 export const roles = ['Owner', 'Staff'] as const;
 export const returningVisitFields = ['hometown', 'pet', 'breed'] as const;
 export type Role = typeof roles[number];
-export const pages = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Bills', 'Payments', 'Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings', 'My profile'] as const;
+export const pages = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Payments', 'Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings', 'My profile'] as const;
 export type Page = typeof pages[number];
 export const rolePages: Record<Role, readonly Page[]> = {
   Owner: pages,
-  Staff: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Bills', 'Customers', 'Menu', 'Settings', 'My profile'],
+  Staff: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Customers', 'Menu', 'Settings', 'My profile'],
 };
 export const roleNames: Record<Role, string> = { Owner: 'Vishoo Kaliapa', Staff: 'Meera Rao' };
 export const methods = ['Cash', 'UPI', 'Card'] as const;
@@ -14,22 +14,35 @@ export const sessions = ['Bed coffee', 'Breakfast', 'Brunch', 'Elevenses', 'Lunc
 export const demoDay = '2026-11-13';
 export const timeZone = 'Asia/Kolkata';
 export const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+export type PaymentReversal = { id: string; payment: Payment; date: string; at: string; reason: string; actor: string };
 export type Payment = { amount: number; method: Method; date: string };
 export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: 'Non-veg' | 'Egg' | 'Veg'; description: string };
 export type Line = { id: string; name: string; price: number; quantity: number; note?: string; priceReason?: string; servedQuantity?: number };
-export type Guest = { id: string; name: string; phone: string; notes: string; contactNote?: string; companions: {id?: string; name: string; phone: string; saveToGoogle?: boolean}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; shared?: boolean };
+export type Guest = { id: string; name: string; phone: string; notes: string; contactNote?: string; companions: {id?: string; name: string; phone: string; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; shared?: boolean };
+export function companionGoogleMode(companion: Guest['companions'][number]) {
+  return companion.googleMode ?? (companion.saveToGoogle ? 'separate' : 'none');
+}
+export function googleContactsForGuest(guest: Pick<Guest, 'id' | 'name' | 'phone' | 'contactNote'> & { companions: readonly Guest['companions'][number][] }) {
+  return [
+    ...(guest.phone ? [{ id: guest.id, name: guest.name, phone: guest.phone, note: guest.contactNote ?? '',
+      additionalPhones: guest.companions.filter(person => companionGoogleMode(person) === 'grouped').map(({ name, phone }) => ({ name, phone })) }] : []),
+    ...guest.companions.flatMap(person => companionGoogleMode(person) === 'separate' && person.id
+      ? [{ id: person.id, name: person.name, phone: person.phone, note: '', additionalPhones: [] }] : []),
+  ];
+}
 export type Table = { id: string; name: string; seats: number; area: string };
 export type OrderEvent = { id: string; at: string; actor: string; action: string; detail?: string };
 export type Visit = {
   revision?: number;
   taxRate?: number;
   tip?: number;
-  kind?: 'Dine-in' | 'Parcel'; guestPhone?: string; hometown?: string; stay?: string; nativity?: string;
+  kind?: 'Dine-in' | 'Parcel' | 'Room guest food'; roomTables?: string[]; roomLabel?: string; guestPhone?: string; hometown?: string; stay?: string; nativity?: string;
   extraCovers?: number; guestType?: string; relationship?: string; rating?: string; blacklist?: boolean; pickupTime?: string;
-  payments?: Payment[]; servedAt?: string; guestLeftAt?: string; takenAt?: string; updatedAt?: string;
+  payments?: Payment[]; paymentReversals?: PaymentReversal[]; servedAt?: string; guestLeftAt?: string; takenAt?: string; updatedAt?: string;
   discount?: Discount; events?: OrderEvent[]; readyForBilling?: boolean; staffId?: string; guestDetails?: 'Pending' | 'Collected' | 'Skipped';
    id: string; source: 'Walk-in' | 'Phone pre-order' | 'Online'; guestId: string; guest: string; table: string; covers: number; session: string; date: string; time: string; host: string; referral: string; pet: string; breed: string; seatedAt: string; notes: string; assigned: Role; items: Line[]; advance?: Payment; status: 'Draft' | 'Open' | 'Upcoming' | 'Billed' | 'Cancelled' };
-export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string };
+export type RoomFoodGroup = { id: string; date: string; session: string; time: string; items: Line[] };
+export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string; correctionVersion?: number; returnedAtCorrection?: number; returnedSalesAtCorrection?: number; returnedTaxAtCorrection?: number; roomFood?: { room: string; from: string; to: string; groups: RoomFoodGroup[] } };
 export type Refund = { id: string; billId: string; amount: number; salesAmount: number; taxAmount: number; tipAmount: number; method: Method; reason: string; cancelled: boolean; at: string; actor: string };
 export type Business = { name: string; address: string; phone: string; gstin: string; footer: string; taxRate: number; contactSync: boolean; staffDiscountLimit?: number; revision?: number };
 export type Discount = { kind: 'percent' | 'amount'; value: number; reason: string; subtotal: number; approver?: string; pending: boolean };
@@ -44,6 +57,7 @@ export const rupees = (paise: number, decimals = false) => new Intl.NumberFormat
 }).format(paise / 100);
 export const shortDate = (day: string) => new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone }).format(new Date(day + 'T12:00:00+05:30'));
 export const sumPayments = (payments: Payment[]) => payments.reduce((sum, payment) => sum + payment.amount, 0);
+export const refundableBalance = (bill: Bill, returned: number) => Math.max(0, (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments) - returned);
 export function discountAmount(discount: Pick<Discount, 'kind' | 'value'>, subtotal: number) {
   return discount.kind === 'percent' ? Math.round(subtotal * discount.value / 100) : discount.value;
 }

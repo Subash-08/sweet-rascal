@@ -2,7 +2,7 @@ import type { Page } from './demo';
 
 export const pagePaths: Record<Page, string> = {
   Overview: '/overview', 'Dining tables': '/dining-tables', Orders: '/orders',
-  'Billing desk': '/billing-desk', Bills: '/bills', Payments: '/payments',
+  'Billing desk': '/billing-desk', 'Room guest food': '/room-guest-food', Bills: '/bills', Payments: '/payments',
   Customers: '/customers', Menu: '/menu', Reports: '/reports', Activity: '/activity',
   'Staff & access': '/staff-access', Settings: '/settings', 'My profile': '/my-profile',
 };

@@ -128,11 +128,13 @@ export function identity(access: string) {
 
 type GooglePerson = {
   resourceName: string; metadata?: { sources?: unknown[] }; clientData?: { key: string; value: string }[];
-  phoneNumbers?: { value: string; canonicalForm?: string }[];
+  names?: { displayName?: string; givenName?: string }[];
+  phoneNumbers?: { value: string; canonicalForm?: string; type?: string }[];
 };
-type Contact = { id: string; name: string; phone: string; note: string };
+type Contact = { id: string; name: string; phone: string; note: string; additionalPhones: { name: string; phone: string }[] };
 const marker = 'sweet_rascal_contact_id';
-const fields = 'metadata,phoneNumbers,clientData';
+const phoneMarker = 'sweet_rascal_managed_phones';
+const fields = 'metadata,names,phoneNumbers,clientData';
 
 export function normalPhone(value: string) {
   const raw = value.replace(/\D/g, '');
@@ -146,7 +148,18 @@ export function contactInput(raw: unknown): Contact {
       typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 ||
       typeof value.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(value.phone) || !normalPhone(value.phone) ||
       typeof value.note !== 'string' || value.note.length > 500) throw new ContactError(400, 'Enter a name, valid mobile number and a note of up to 500 characters.');
-  return { id: value.id, name: value.name.trim(), phone: normalPhone(value.phone), note: value.note.trim() };
+  const additionalPhones = value.additionalPhones ?? [];
+  if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
+    !item || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 120 ||
+    typeof item.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(item.phone) || !normalPhone(item.phone))) {
+    throw new ContactError(400, 'Enter a name and valid mobile number for each additional contact.');
+  }
+  const phone = normalPhone(value.phone);
+  const normalized = additionalPhones.map(item => ({ name: item.name.trim(), phone: normalPhone(item.phone) }));
+  if (new Set([phone, ...normalized.map(item => item.phone)]).size !== normalized.length + 1) {
+    throw new ContactError(409, 'Use each mobile number only once in a Google contact.');
+  }
+  return { id: value.id, name: value.name.trim(), phone, note: value.note.trim(), additionalPhones: normalized };
 }
 
 let tail: Promise<unknown> = Promise.resolve();
@@ -192,12 +205,16 @@ export async function syncContact(c: Config, input: Contact) {
     google<T>('https://people.googleapis.com/v1/' + endpoint, {
       method, headers: { Authorization: 'Bearer ' + tokens.access_token, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
-    }, status => status === 401 || status === 403
-      ? new ContactError(409, 'Google Contacts permission is unavailable. Ask the owner to check the connection.')
-      : new ContactError(503, 'Google did not confirm contact sync. Please retry.'));
+    }, status => {
+      if (status === 401 || status === 403) return new ContactError(409, 'Google Contacts permission is unavailable. Ask the owner to reconnect in Settings.');
+      if (status === 429) return new ContactError(429, 'Google Contacts is receiving too many requests. Wait a minute, then retry.');
+      if (status === 400 || status === 409 || status === 412) return new ContactError(409, 'Google rejected the update. The contact may have changed or contain unsupported details. Open it in Google Contacts, review it, then retry.');
+      return new ContactError(503, 'Google Contacts could not complete the request. Retry shortly.');
+    });
   let pageToken = '';
   let match: GooglePerson | undefined;
-  const duplicates = new Set<string>();
+  const duplicates = new Map<string, { number: string; name: string }>();
+  const requestedPhones = new Set([input.phone, ...input.additionalPhones.map(item => item.phone)]);
   for (let page = 0; ; page++) {
     if (page === 50) throw new ContactError(503, 'The Google address book is too large for this pilot.');
     const params = new URLSearchParams({ personFields: fields, pageSize: '1000', sources: 'READ_SOURCE_TYPE_CONTACT' });
@@ -208,19 +225,41 @@ export async function syncContact(c: Config, input: Contact) {
         if (match && match.resourceName !== person.resourceName) throw new ContactError(409, 'More than one Google contact is linked. Review the address book before retrying.');
         match = person;
       }
-      if (person.phoneNumbers?.some(phone => normalPhone(phone.canonicalForm ?? phone.value) === input.phone)) duplicates.add(person.resourceName);
+      for (const phone of person.phoneNumbers ?? []) {
+        const number = normalPhone(phone.canonicalForm ?? phone.value);
+        if (requestedPhones.has(number) && !duplicates.has(person.resourceName)) {
+          const name = person.names?.[0]?.displayName || person.names?.[0]?.givenName || 'an existing contact';
+          duplicates.set(person.resourceName, { number, name: name.slice(0, 120) });
+        }
+      }
     }
     if (!result.nextPageToken) break;
     pageToken = result.nextPageToken;
   }
-  if ([...duplicates].some(id => id !== match?.resourceName)) throw new ContactError(409, 'That number already belongs to another Google contact. Review it before retrying.');
-  const managed = { names: [{ givenName: input.name }], phoneNumbers: [{ value: '+91' + input.phone, type: 'mobile' }],
+  const conflict = [...duplicates].find(([id]) => id !== match?.resourceName)?.[1];
+  if (conflict) {
+    const label = conflict.number === input.phone ? 'Main number' :
+      input.additionalPhones.find(person => person.phone === conflict.number)?.name || 'Additional number';
+    throw new ContactError(409, label + ' (+91 ' + conflict.number + ') already exists in Google Contacts under ' +
+      conflict.name + '. Open that Google contact and review the shared number, then retry.');
+  }
+  const managedMarker = { key: phoneMarker, value: [...requestedPhones].join(',') };
+  const preservedPhones = match?.phoneNumbers ?? [];
+  const previousManaged = new Set(match?.clientData?.find(item => item.key === phoneMarker)?.value.split(',') ??
+    preservedPhones.slice(0, 1).map(phone => normalPhone(phone.canonicalForm ?? phone.value)));
+  const extraPhones = preservedPhones.filter(phone => {
+    const number = normalPhone(phone.canonicalForm ?? phone.value);
+    return !requestedPhones.has(number) && !previousManaged.has(number);
+  }).map(({ value, type }) => ({ value, type }));
+  const managed = { names: [{ givenName: input.name }], phoneNumbers: [{ value: '+91' + input.phone, type: 'mobile' },
+      ...input.additionalPhones.map(item => ({ value: '+91' + item.phone, type: item.name })), ...extraPhones],
     biographies: input.note ? [{ value: input.note, contentType: 'TEXT_PLAIN' }] : [] };
   if (match) {
     if (!/^people\/[a-z\d_-]+$/i.test(match.resourceName) || !match.metadata?.sources?.length) throw new ContactError(409, 'The linked Google contact needs review.');
-    await call(match.resourceName + ':updateContact?updatePersonFields=names,phoneNumbers,biographies&personFields=metadata', 'PATCH',
-      { ...managed, resourceName: match.resourceName, metadata: { sources: match.metadata.sources } });
+    await call(match.resourceName + ':updateContact?updatePersonFields=names,phoneNumbers,biographies,clientData&personFields=metadata', 'PATCH',
+      { ...managed, clientData: [...(match.clientData ?? []).filter(item => item.key !== phoneMarker), managedMarker],
+        resourceName: match.resourceName, metadata: { sources: match.metadata.sources } });
   } else {
-    await call('people:createContact?personFields=metadata', 'POST', { ...managed, clientData: [{ key: marker, value: input.id }] });
+    await call('people:createContact?personFields=metadata', 'POST', { ...managed, clientData: [{ key: marker, value: input.id }, managedMarker] });
   }
 }

@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
@@ -20,7 +20,7 @@ export function Dining({ data, allOrders, role, update, open, start, startParcel
   const diningAreas = [...new Set(data.tables.map(table => table.area))];
   const areas = ['All areas', ...diningAreas];
   const tableStates = data.tables.map(table => {
-    const occupied = allOrders.find(order => order.table === table.id && occupiesTable(order));
+    const occupied = allOrders.find(order => order.roomTables?.includes(table.id) || order.table === table.id && occupiesTable(order));
     const booked = allOrders.find(order => order.table === table.id && reservesTable(order));
     return { table, order: occupied ?? booked, status: occupied ? 'Occupied' : booked ? 'Reserved' : 'Available' };
   });
@@ -42,7 +42,7 @@ export function Dining({ data, allOrders, role, update, open, start, startParcel
       const visibleOrder = order && data.orders.some(item => item.id === order.id) ? order : undefined;
       return <section key={table.id} className="panel table-card" data-status={status}><div className="section-head"><span className="row-icon"><Grid2X2 size={20} /></span><Status status={status} /></div><h2>{table.name}</h2><p>{table.area} · {table.seats} seats</p>
         <div className="section-head">
-          {order?.status === 'Billed' ? <div className="table-departure"><small>Bill issued · table occupied</small><button className="text-button" onClick={() => depart(order)}>Confirm departure <ArrowRight size={15} /></button><button className="text-button" onClick={() => open(order)}>View bill</button></div> : <button disabled={Boolean(order && !visibleOrder)} className="text-button" onClick={() => visibleOrder ? open(visibleOrder) : start(table.id)}>
+          {order?.kind === 'Room guest food' ? <button className="text-button" onClick={() => open(order)}>Room food order <ArrowRight size={15} /></button> : order?.status === 'Billed' ? <div className="table-departure"><small>Bill issued · table occupied</small><button className="text-button" onClick={() => depart(order)}>Confirm departure <ArrowRight size={15} /></button><button className="text-button" onClick={() => open(order)}>View bill</button></div> : <button disabled={Boolean(order && !visibleOrder)} className="text-button" onClick={() => visibleOrder ? open(visibleOrder) : start(table.id)}>
             {visibleOrder?.status === 'Draft' ? 'Resume draft' : visibleOrder ? 'View order' : order ? 'Assigned to staff' : 'Start at table'} <ArrowRight size={15} />
           </button>}
           {role === 'Owner' && <button className="btn secondary compact" onClick={() => setEditing(table)}>Edit</button>}
@@ -145,13 +145,13 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   </>;
 }
 
-export function GuestEditor({ guest, guests, role, sync, save, close }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void }) {
+export function GuestEditor({ guest, guests, role, sync, save, close, preview = false }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean }) {
   const [companions, setCompanions] = useState(guest?.companions ?? []);
   function normalize(phone: string) { return phone.replace(/[^0-9]/g, '').replace(/^(?:0091|91|0)(?=\d{10}$)/, ''); }
   function validPhone(phone: string) {
     return /^\+?[\d ().-]+$/.test(phone) && (!phone.startsWith('+') || /^91\d{10}$/.test(phone.replace(/\D/g, ''))) && /^\d{10}$/.test(normalize(phone));
   }
-  return <Dialog title={guest ? 'Edit customer' : 'New customer'} description="Save contact details for future visits." close={close}><Form close={close} label="Save customer" onSave={async form => {
+  return <Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={close}><Form close={close} label="Save customer" onSave={async form => {
     const name = fieldValue(form, 'name'), rawPhone = fieldValue(form, 'phone');
     if (!name) return 'Enter the customer’s name.';
     if (rawPhone && !validPhone(rawPhone)) return 'Enter a valid 10-digit mobile number.';
@@ -159,14 +159,18 @@ export function GuestEditor({ guest, guests, role, sync, save, close }: { guest?
     const shared = Boolean(phone && guests.some(item => item.id !== guest?.id && normalize(item.phone) === phone));
     if (shared && !form.has('shared')) return 'That phone is already saved. Confirm that it is shared.';
     if (companions.some(item => !item.name.trim() || !validPhone(item.phone))) return 'Enter a name and valid mobile number for each additional contact.';
+    const syncing = companions.filter(item => companionGoogleMode(item) !== 'none');
+    if (!phone && syncing.some(item => companionGoogleMode(item) === 'grouped')) return 'Enter the customer’s main mobile number to group additional numbers.';
+    const syncPhones = [phone, ...syncing.map(item => normalize(item.phone))].filter(Boolean);
+    if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
       id: guest?.id ?? recordId('guest'), name, phone,
       revision: guest?.revision, shared: form.has('shared'),
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
-      companions: companions.map(item => ({ id: item.id ?? recordId('companion'), name: item.name.trim(), phone: normalize(item.phone), saveToGoogle: item.saveToGoogle })),
+      companions: companions.map(item => ({ id: item.id ?? recordId('companion'), name: item.name.trim(), phone: normalize(item.phone), googleMode: companionGoogleMode(item) })),
       assigned: guest?.assigned ?? role,
-      sync: phone ? 'Sync pending' : 'No phone',
+      sync: syncPhones.length ? 'Sync pending' : 'No phone',
     };
     return save(saved);
   }}>
@@ -174,10 +178,22 @@ export function GuestEditor({ guest, guests, role, sync, save, close }: { guest?
     <Field label="Mobile number"><input name="phone" type="tel" placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
     <Field label="Phone contact note" wide><textarea name="contactNote" rows={2} maxLength={500} defaultValue={guest?.contactNote} /></Field>
-    <p className="hint wide"><Smartphone size={15} /> {guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync uses the name, mobile number and phone contact note. Private notes stay in Sweet Rascal.' : 'Automatic contact sync is off in Settings.'}</p>
-    <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" onClick={() => setCompanions([...companions, { name: '', phone: '' }])}><Plus size={14} /> Add</button></div>
-      {companions.map((item, index) => <div className="companion" key={index}><input aria-label={'Contact ' + (index + 1) + ' name'} placeholder="Name" value={item.name} onChange={e => setCompanions(companions.map((old, i) => i === index ? { ...old, name: e.target.value } : old))} /><input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" placeholder="Mobile" value={item.phone} onChange={e => setCompanions(companions.map((old, i) => i === index ? { ...old, phone: e.target.value } : old))} /><button type="button" className="text-button" aria-label={'Remove contact ' + (index + 1)} onClick={() => setCompanions(companions.filter((_, i) => i !== index))}>Remove</button></div>)}
-      {companions.map((item, index) => <label key={index} className="check-field"><input type="checkbox" checked={Boolean(item.saveToGoogle)} onChange={e => setCompanions(companions.map((old, i) => i === index ? { ...old, saveToGoogle: e.target.checked } : old))} /> Save {item.name.trim() || 'additional contact ' + (index + 1)} as a separate Google contact</label>)}
+    <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
+    <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" disabled={companions.length >= 10} onClick={() => setCompanions([...companions, { id: recordId('companion'), name: '', phone: '', googleMode: 'grouped' }])}><Plus size={14} /> Add</button></div>
+      {companions.map((item, index) => {
+        function change(values: Partial<typeof item>) { setCompanions(current => current.map((person, i) => i === index ? { ...person, ...values } : person)); }
+        return <fieldset className="companion-row" key={item.id ?? index}>
+          <legend className="sr-only">Additional contact {index + 1}</legend>
+          <div className="companion">
+            <input aria-label={'Contact ' + (index + 1) + ' name'} maxLength={120} placeholder="Name" value={item.name} onChange={event => change({ name: event.target.value })} />
+            <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" placeholder="Mobile" value={item.phone} onChange={event => change({ phone: event.target.value })} />
+            <button type="button" className="text-button" aria-label={'Remove contact ' + (index + 1)} onClick={() => setCompanions(current => current.filter((_, i) => i !== index))}>Remove</button>
+          </div>
+          <Field label="Save to Google"><select value={companionGoogleMode(item)} onChange={event => change({ googleMode: event.target.value as 'grouped' | 'separate' | 'none' })}>
+            <option value="grouped">Under this customer</option><option value="separate">As a separate contact</option><option value="none">Keep in Sweet Rascal only</option>
+          </select></Field>
+        </fieldset>;
+      })}
     </div>
     {role === 'Owner' && <Field label="Private owner notes" wide><textarea name="notes" rows={3} defaultValue={guest?.notes} /></Field>}
   </Form></Dialog>;
@@ -191,7 +207,13 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
       <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? '+91 ' + selected.phone : 'No mobile number'}</p><Status status={contactStatus(selected)} />{selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
         <h3>Phone contact note</h3><p>{selected.contactNote || 'No contact note added.'}</p></section>
         <section className="panel profile-card"><Users size={24} /><h2>Additional contacts</h2>
-          {selected.companions.length ? selected.companions.map((item, index) => <p key={index}><b>{item.name}</b> · +91 {item.phone}</p>) : <p>No additional contacts.</p>}
+          {selected.companions.length ? selected.companions.map((item, index) => <div key={item.id ?? index} className="additional-contact-detail">
+            <p><b>{item.name}</b> · +91 {item.phone}</p>
+            <small>{companionGoogleMode(item) === 'grouped' ? 'Google destination · under ' + selected.name :
+              companionGoogleMode(item) === 'separate' ? 'Google destination · separate contact' : 'Saved in Sweet Rascal only'}</small>
+          </div>) : <p>No additional contacts.</p>}
+          {selected.companions.length > 0 && <p className="hint">To attach a number to this customer in Google, choose Under this customer when editing. Sync pending means all selected numbers have not yet been confirmed.</p>}
+          <a className="text-button" href="https://contacts.google.com/" target="_blank" rel="noopener noreferrer">Check in Google Contacts</a>
         </section>
         {role === 'Owner' && <section className="panel profile-card"><h2>Private owner notes</h2><p>{selected.notes || 'No notes added.'}</p></section>}</div>
       <div className="section-head section-spacing"><h2>Previous bills</h2>{viewHistory && <button className="btn secondary" onClick={() => viewHistory(selected)}>Search customer bills <ArrowRight size={16} aria-hidden="true" /></button>}</div>
@@ -345,7 +367,7 @@ export function Settings({ business, update, notify, persist }: { business: Busi
       <Field label="Address" wide><input name="address" required defaultValue={business.address} /></Field><Field label="GSTIN"><input name="gstin" required defaultValue={business.gstin} /></Field>
       <Field label="CGST and SGST (% each)"><input name="taxRate" type="number" step="0.01" min={0} max={50} required value={gstRate} onChange={event => setGstRate(event.target.value)} /></Field>
       <p className="hint wide" role="status">{gstRate && Number.isFinite(Number(gstRate)) ? 'Total GST: ' + Number((Number(gstRate) * 2).toFixed(2)) + '% (CGST + SGST).' : 'Enter the GST percentage for each component.'}</p>
-      <p className="hint wide">GST changes apply to new orders. Open orders retain their saved rate. Existing bills keep their original tax and business details.</p>
+      <p className="hint wide"><strong>Saved total GST: {Number((business.taxRate * 2).toFixed(2))}%.</strong> Enter half of the total in the field above. GST is set when a new order or room food bill is first saved. Existing orders and issued bills keep their recorded rate.</p>
       <Field label="Bill footer" wide><input name="footer" defaultValue={business.footer} /></Field></div></fieldset>
       <fieldset className="settings-group"><legend>Discount approval</legend><Field label="Staff discount limit (%)"><input name="staffDiscountLimit" type="number" step="0.01" min={0} max={100} required defaultValue={business.staffDiscountLimit ?? defaultStaffDiscountLimit} /></Field><p className="hint">Above this percentage, the owner must approve the discount in Checkout.</p></fieldset>
       <fieldset className="settings-group"><legend>Automatic contact sync</legend><label className="check-field"><input name="contactSync" type="checkbox" defaultChecked={business.contactSync} /> Sync customers to Google when saved on this browser</label>

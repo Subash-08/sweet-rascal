@@ -5,9 +5,10 @@ import { ApiError, applicationOrigin, checkOrigin, checkPassword, currentUser, h
 import { connectDatabase, databaseConfigured } from '../../../../lib/server/database';
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
 import { businessInput, customerInput } from '../../../../lib/server/validation';
-import { initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
-import { linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
+import { googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
+import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
 import { exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
+import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
 
 export const runtime = 'nodejs';
@@ -89,6 +90,7 @@ export async function GET(request: NextRequest, context: Context) {
       const visit = last?.payload?.order as Visit | undefined;
       return json({ preferences: Object.fromEntries(returningVisitFields.filter(field => visit?.[field]).map(field => [field, visit?.[field]])) });
     }
+    if (action === 'room-food') return json(await readRoomFood(user, id));
     if (action === 'history') return json(await historyPage(request.nextUrl.searchParams, user));
     if (action === 'customer-bills' && id) return json({ items: await recentCustomerBills(id, user) });
     if (action === 'export') return await exportHistory(request.nextUrl.searchParams, user, request.signal);
@@ -184,7 +186,10 @@ export async function POST(request: NextRequest, context: Context) {
     const input = await body(request);
     if (action === 'link-billed-customer') return json(await linkBilledCustomer(input, user));
     if (action === 'catalog') return json(await saveCatalog(input, user));
+    if (action === 'room-food') return json(await changeRoomFood(input, user));
+    if (action === 'checkout-payment') return json(await changeCheckoutPayment(input, user));
     if (action === 'orders') return json(await orderCommand(input, user));
+    if (action === 'correct-bill') return json(await correctBill(input, user));
     if (action === 'refunds') return json(await refundCommand(input, user));
     if (action === 'profile') {
       if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120) throw new ApiError(400, 'Enter a name of up to 120 characters.');
@@ -210,7 +215,7 @@ export async function POST(request: NextRequest, context: Context) {
       const previous = await CustomerModel.findById(value.id).lean();
       if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
       if (value.phone && !value.shared && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone })) throw new ApiError(409, 'That phone is already saved. Confirm that the number is shared.');
-      const sync: 'Sync pending' | 'No phone' = value.phone || value.companions.some(person => person.saveToGoogle) ? 'Sync pending' : 'No phone';
+      const sync: 'Sync pending' | 'No phone' = googleContactsForGuest(value).length ? 'Sync pending' : 'No phone';
       const fields = { name: value.name, nameKey: value.name.toLocaleLowerCase('en-IN'), phone: value.phone,
         contactNote: value.contactNote, companions: value.companions, notes: user.role === 'Owner' ? value.notes : previous?.notes || '',
         assigned: previous?.assigned || user.role, changedBy: user.id, sync };

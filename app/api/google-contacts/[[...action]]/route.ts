@@ -6,6 +6,7 @@ import {
 import { currentUser } from '../../../../lib/server/auth';
 import { BusinessModel, CustomerModel } from '../../../../lib/server/models';
 import { databaseConfigured } from '../../../../lib/server/database';
+import { googleContactsForGuest } from '../../../../lib/demo';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -112,13 +113,13 @@ export async function POST(request: NextRequest, context: Context) {
         if (!customer) return response({ message: 'Save this customer before syncing.' }, 404);
         const business = await BusinessModel.findById('restaurant').lean();
         if (!business?.contactSync) return response({ message: 'Automatic contact sync is off in Settings.' }, 409);
-        const contacts = [
-          ...(customer.phone ? [{ id: customer._id, name: customer.name, phone: customer.phone, note: customer.contactNote || '' }] : []),
-          ...customer.companions.flatMap(person => person.saveToGoogle ? [{ id: person.id, name: person.name, phone: person.phone, note: '' }] : []),
-        ];
+        const contacts = googleContactsForGuest({ ...customer, id: customer._id });
         if (!contacts.length) return response({ message: 'Add a phone number to sync.' }, 400);
         try {
-          await singleContactWrite(settings, async () => { for (const contact of contacts) await syncContact(settings, contactInput(contact)); });
+          const validated = contacts.map(contactInput);
+          const phones = validated.flatMap(contact => [contact.phone, ...contact.additionalPhones.map(person => person.phone)]);
+          if (new Set(phones).size !== phones.length) throw new ContactError(409, 'A phone number can only be synced once per customer.');
+          await singleContactWrite(settings, async () => { for (const contact of validated) await syncContact(settings, contact); });
           const confirmedAt = new Date().toISOString();
           const updated = await CustomerModel.updateOne({ _id: id, revision: customer.revision }, { $set: { sync: 'Synced', syncConfirmedAt: confirmedAt }, $unset: { syncIssue: 1 } });
           if (!updated.matchedCount) return response({ message: 'Customer changed during sync. Save or retry the latest details.' }, 409);

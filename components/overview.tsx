@@ -28,7 +28,7 @@ function SalesChart({ bills, openReports }: { bills: Bill[]; openReports: () => 
   const total = amounts.reduce((sum, amount) => sum + amount, 0);
 
   return <section className="panel sales-panel">
-    <div className="section-head"><div><h2>Issued sales</h2><p>Before refunds · tips excluded{range === '14' ? ' · two days per bar' : ''}</p></div><select className="overview-period" aria-label="Sales overview period" value={range} onChange={event => setRange(event.target.value)}><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
+    <div className="section-head"><div><h2>Issued sales</h2><p>Before refunds{range === '14' ? ' · two days per bar' : ''}</p></div><select className="overview-period" aria-label="Sales overview period" value={range} onChange={event => setRange(event.target.value)}><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
     <strong className="sales-amount">{rupees(total)}</strong>
     <ul className="sales-chart" aria-label={'Sales for the last ' + range + ' days'}>
       {groups.map(({ day, end, amount }) => <li key={day} title={(day === end ? shortDate(day) : shortDate(day) + ' – ' + shortDate(end)) + ' · ' + rupees(amount)}>
@@ -80,7 +80,7 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
     .filter(order => order.kind !== 'Parcel')
     .reduce((sum, order) => sum + order.covers + (order.extraCovers ?? 0), 0);
   const cards = [
-    role === 'Staff' ? { label: 'Open orders', value: active.length, icon: Utensils, detail: 'Ready to resume' } : { label: 'Net sales today', value: rupees(sales - returnedSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted · tips excluded' },
+    role === 'Staff' ? { label: 'Open orders', value: active.length, icon: Utensils, detail: 'Ready to resume' } : { label: 'Net sales today', value: rupees(sales - returnedSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted' },
     { label: role === 'Staff' ? 'Bills today' : 'Bills issued', value: billsToday.length, icon: ReceiptText, detail: 'Paid bills today' },
     { label: 'Dining guests', value: covers, icon: Users, detail: role === 'Staff' ? 'During today’s service' : 'Seated and served today' },
     role === 'Staff' ? { label: 'Upcoming orders', value: upcoming.length, icon: Clock3, detail: 'Phone and online orders' } : { label: 'Average bill', value: rupees(billsToday.length ? Math.round(sales / billsToday.length) : 0), icon: Wallet, detail: 'Across today’s paid bills' },
@@ -104,7 +104,6 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
         <dl className="totals">
           <div><dt>Issued sales including GST</dt><dd>{rupees(sales, true)}</dd></div>
           <div><dt>Refunded sales today</dt><dd>{rupees(returnedSales, true)}</dd></div>
-          <div><dt>Tips on today’s bills</dt><dd>{rupees(billsToday.reduce((sum, bill) => sum + (bill.order.tip ?? 0), 0), true)}</dd></div>
           <div><dt>Dine-in / parcel bills</dt><dd>{billsToday.filter(bill => bill.order.kind !== 'Parcel').length} / {billsToday.filter(bill => bill.order.kind === 'Parcel').length}</dd></div>
         </dl><button className="text-button" onClick={() => go('Reports')}>Filter and download records <ArrowRight size={15} /></button>
       </section>

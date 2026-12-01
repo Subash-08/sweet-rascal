@@ -4,7 +4,7 @@ export type HistoryResource = 'bills' | 'sales' | 'refunds' | 'activity' | 'paym
 export type HistorySort = 'newest' | 'oldest' | 'amount-desc' | 'amount-asc' | 'guest';
 export type BillStatus = 'Paid' | 'Part refunded' | 'Refunded' | 'Cancelled' | 'Voided';
 export type HistoryRow = {
-  id: string; date: string; guest: string; kind: 'Dine-in' | 'Parcel';
+  id: string; date: string; guest: string; kind: 'Dine-in' | 'Parcel' | 'Room guest food';
   time?: string; billId?: string; orderId?: string; at?: string; actor?: string; action?: string; detail?: string;
   total?: number; sales?: number; gst?: number; tip?: number; status?: BillStatus;
   amount?: number; salesAmount?: number; taxAmount?: number; tipAmount?: number;
@@ -17,6 +17,6 @@ export type HistoryResponse = {
 };
 export type OverviewResponse = {
   today: string; activeCount: number; upcomingCount: number; billsToday: number; guests: number;
-  sales?: number; returnedSales?: number; netSales?: number; tips?: number; averageBill?: number; dineIn?: number; parcel?: number;
+  sales?: number; returnedSales?: number; netSales?: number; tips?: number; averageBill?: number; dineIn?: number; parcel?: number; roomFood?: number;
   trend: { day: string; amount: number }[]; topDishes: { name: string; quantity: number }[]; recent: HistoryRow[];
 };

@@ -1,22 +1,23 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowRight, Clock3, Package, ReceiptText, Utensils } from 'lucide-react';
+import Link from 'next/link';
+import { Plus, ArrowRight, Clock3, Package, ReceiptText, Utensils } from 'lucide-react';
 import { type Bill, type Database, type Visit, payable, rupees, sumPayments, timeZone } from '../lib/demo';
 import { guestLabel, tableName } from './overview';
 import { Badge, DataTable, Dialog, Title } from './ui';
 import { TicketCard } from './ticket-card';
 
-export function BillingDesk({ data, open, view, closeVisit, startParcel, viewHistory }: {
+export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHistory }: {
   data: Database; open: (visit: Visit) => void; view: (bill: Bill) => void;
-  closeVisit: (visit: Visit) => void; startParcel: () => void;
+  closeVisit: (visit: Visit) => void; startOrder: () => void;
   viewHistory?: () => void;
 }) {
   const [tab, setTab] = useState('Waiting for bill');
   const [departing, setDeparting] = useState<Visit>();
   const settled = (visit: Visit) => data.bills.find(bill => bill.order.id === visit.id);
   const live = data.orders.filter(visit => visit.status === 'Open' || visit.status === 'Upcoming' || visit.status === 'Draft');
-  const ready = live.filter(visit => visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0);
+  const ready = live.filter(visit => visit.kind === 'Room guest food' && visit.items.length > 0 || visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0);
   const issued = data.orders.filter(visit => visit.status === 'Billed' && settled(visit));
   const rows = tab === 'Waiting for bill' ? ready : tab === 'Open orders' ? live : issued;
   function ticketStatus(visit: Visit, bill?: Bill) {
@@ -34,7 +35,8 @@ export function BillingDesk({ data, open, view, closeVisit, startParcel, viewHis
     return bill ? total : Math.max(0, total - (visit.advance?.amount ?? 0) - sumPayments(visit.payments ?? []));
   }
   return <>
-    <Title title="Billing desk" subtitle="Review orders, settle payments and share customer bills." action={<button className="btn primary" onClick={startParcel}><Package size={17} /> New parcel</button>} />
+    <Title title="Billing desk" subtitle="Review orders, settle payments and share customer bills." action={<button className="btn primary" onClick={startOrder}><Plus size={17} /> New order</button>} />
+    <p className="hint" style={{ marginBottom: 16 }}>Food for guests staying in a room? <Link className="text-button" href="/room-guest-food">Room guest food <ArrowRight size={14} /></Link></p>
     <section className="desk-banner"><ReceiptText size={24} /><div><h2>{ready.length} waiting for bill</h2><p>Open a ticket to check the dishes, guest details and balance.</p></div></section>
     <div className="chips view-tabs desk-tabs">{[['Waiting for bill', ready.length], ['Open orders', live.length], ['Issued bills', issued.length]].map(([name, count]) => <button key={name} className={tab === name ? 'active' : ''} aria-pressed={tab === name} onClick={() => setTab(String(name))}>{name}<span aria-hidden="true">{count}</span></button>)}</div>
     {tab === 'Issued bills' && viewHistory && <div className="section-head"><p className="hint">Recent bills and guests still at their tables.</p><button className="text-button" onClick={viewHistory}>Search bill history <ArrowRight size={16} aria-hidden="true" /></button></div>}
@@ -42,9 +44,9 @@ export function BillingDesk({ data, open, view, closeVisit, startParcel, viewHis
       placeholder="Search order, guest or table…" empty={tab === 'Waiting for bill' ? 'No orders waiting for billing' : 'No orders in this view'}
       mobileCard={visit => {
         const bill = settled(visit);
-        const canDepart = bill && !visit.guestLeftAt && visit.takenAt;
+        const canDepart = visit.kind !== 'Room guest food' && bill && !visit.guestLeftAt && visit.takenAt;
         return <TicketCard reference={bill?.id ?? visit.id} guest={guestLabel(visit)}
-          context={visit.kind === 'Parcel' ? 'Parcel' : tableName(data, visit.table)}
+          context={visit.kind === 'Room guest food' ? 'Room ' + visit.roomLabel : visit.kind === 'Parcel' ? 'Parcel' : tableName(data, visit.table)}
           status={ticketStatus(visit, bill)} amount={<><small>{bill ? 'Total charged' : 'Amount due'}</small><b>{rupees(amount(visit, bill), true)}</b></>}
           action={canDepart ? visit.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure' : bill ? 'Open bill' : 'Review order'}
           secondaryAction={bill && canDepart ? <div className="ticket-card-footer"><button className="text-button" onClick={() => view(bill)} aria-label={'Open bill ' + bill.id}>Open bill <ArrowRight size={15} /></button></div> : undefined}
@@ -52,12 +54,12 @@ export function BillingDesk({ data, open, view, closeVisit, startParcel, viewHis
       }} columns={[
         { label: 'Ticket', render: visit => <button className="text-button" onClick={() => { const bill = settled(visit); if (bill) view(bill); else open(visit); }}>{settled(visit)?.id ?? visit.id} <ArrowRight size={15} /></button>, sort: visit => visit.updatedAt ?? visit.date },
         { label: 'Guest', render: visit => guestLabel(visit), sort: guestLabel },
-        { label: 'Service', render: visit => <span className="desk-service">{visit.kind === 'Parcel' ? <Package size={15} /> : <Utensils size={15} />}{visit.kind === 'Parcel' ? 'Parcel' : tableName(data, visit.table)}</span> },
+        { label: 'Service', render: visit => <span className="desk-service">{visit.kind === 'Parcel' ? <Package size={15} /> : <Utensils size={15} />}{visit.kind === 'Room guest food' ? 'Room ' + visit.roomLabel : visit.kind === 'Parcel' ? 'Parcel' : tableName(data, visit.table)}</span> },
         { label: 'Status', render: visit => ticketStatus(visit, settled(visit)) },
         { label: tab === 'Issued bills' ? 'Total' : 'Amount due', numeric: true, render: visit => <b>{rupees(amount(visit, settled(visit)), true)}</b> },
         { label: 'Actions', render: visit => {
           const bill = settled(visit);
-          if (bill && !visit.guestLeftAt && visit.takenAt) return <button className="btn secondary compact" onClick={() => setDeparting(visit)}>{visit.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure'}</button>;
+          if (bill && visit.kind !== 'Room guest food' && !visit.guestLeftAt && visit.takenAt) return <button className="btn secondary compact" onClick={() => setDeparting(visit)}>{visit.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure'}</button>;
           if (bill) return <button className="btn secondary compact" onClick={() => view(bill)}>Open bill</button>;
           return <button className="btn secondary compact" onClick={() => open(visit)}>Review order</button>;
         } },

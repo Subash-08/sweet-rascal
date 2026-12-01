@@ -57,7 +57,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
 
   const dateError = !validDay(from) || !validDay(to) || from > to ? 'Choose valid dates with the start on or before the end.'
     : (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1 > 366 ? 'Choose a range of 366 days or fewer.' : '';
-  const filterError = query.trim().length > 80 ? 'Keep your search to 80 characters or fewer.' : !['all', 'Dine-in', 'Parcel'].includes(service) || !['all', ...methods].includes(method) || !statuses.includes(status)
+  const filterError = query.trim().length > 80 ? 'Keep your search to 80 characters or fewer.' : !['all', 'Dine-in', 'Parcel', 'Room guest food'].includes(service) || !['all', ...methods].includes(method) || !statuses.includes(status)
     || !sorts.some(option => option.value === sort) ? 'A filter in this URL is invalid. Reset filters to continue.' : '';
   const validation = dateError || filterError;
   const params = new URLSearchParams({ resource: active, from, to, service, sort, q: query });
@@ -146,7 +146,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
   ] : [
     { label: 'Bill', render: billLink }, dateColumn, { label: 'Guest', render: row => row.guest || 'Guest' }, serviceColumn,
     { label: 'Sales incl. GST', numeric: true, render: row => money(row.sales ?? row.total) },
-    { label: 'GST', numeric: true, render: row => money(row.gst) }, { label: 'Tip', numeric: true, render: row => money(row.tip) },
+    { label: 'GST', numeric: true, render: row => money(row.gst) },
     ...(active === 'bills' ? [{ label: 'Bill total', numeric: true, render: (row: HistoryRow) => money(row.total) }] : []),
     { label: 'Status', render: row => <Badge tone={row.status === 'Paid' ? 'green' : row.status === 'Part refunded' ? 'amber' : 'gray'}>{row.status || '—'}</Badge> },
   ];
@@ -156,7 +156,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
     return <TicketCard reference={primaryId || row.id} guest={active === 'activity' ? row.action || 'Service activity' : row.guest || 'Guest'}
       context={[rowTime(row), row.kind, row.method, row.paymentType, row.reason, row.actor, row.detail].filter(Boolean).join(' · ')}
       status={row.status ? <Badge>{row.status}</Badge> : <span>{labels[active]}</span>}
-      amount={active === 'activity' ? undefined : <div><strong>{money(active === 'bills' ? row.total : active === 'sales' ? row.sales ?? row.total : row.amount)}</strong>{(active === 'bills' || active === 'sales') && <small>GST {money(row.gst)} · Tip {money(row.tip)}</small>}</div>}
+      amount={active === 'activity' ? undefined : <div><strong>{money(active === 'bills' ? row.total : active === 'sales' ? row.sales ?? row.total : row.amount)}</strong>{(active === 'bills' || active === 'sales') && <small>GST {money(row.gst)}</small>}</div>}
       action={bill ? 'View Bill' : 'Open Order'} actionLabel={(bill ? 'View bill ' : 'Open order ') + primaryId}
       onOpen={bill ? () => onBill(bill) : order ? () => onOrder(order) : undefined}
       />;
@@ -174,14 +174,14 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
       <div id={filterId} className={'ch-filter-fields' + (filtersOpen ? ' is-open' : '')}>
         <Field label="From"><input type="date" name="from" value={from} disabled={staffBills} aria-describedby={hintId} aria-invalid={Boolean(dateError)} onChange={event => update({ from: event.target.value })} /></Field>
         <Field label="To"><input type="date" name="to" value={to} disabled={staffBills} aria-describedby={hintId} aria-invalid={Boolean(dateError)} onChange={event => update({ to: event.target.value })} /></Field>
-        <Field label="Service"><select name="service" value={service} onChange={event => update({ service: event.target.value })}><option value="all">All services</option><option>Dine-in</option><option>Parcel</option></select></Field>
+        <Field label="Service"><select name="service" value={service} onChange={event => update({ service: event.target.value })}><option value="all">All services</option><option>Dine-in</option><option>Room guest food</option><option>Parcel</option></select></Field>
         {active !== 'activity' && <Field label={active === 'bills' || active === 'sales' ? 'Bills paid using' : active === 'refunds' ? 'Refund method' : 'Payment method'}><select name="method" value={method} onChange={event => update({ method: event.target.value })}><option value="all">All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
         {active === 'bills' && <Field label="Bill status"><select name="status" value={status} onChange={event => update({ status: event.target.value })}>{statuses.map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
         <div className="ch-reset"><button type="button" className="text-button" onClick={reset}>Reset Filters</button></div>
       </div>
       <p className="ch-hint" id={hintId}>{staffBills ? 'Staff can view today’s bills only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>
       {customer && <p className="ch-hint">Showing bills for the selected customer. Reset Filters to see all customers.</p>}
-      {active === 'refunds' && <p className="ch-hint">Open a bill and use Refund / cancel bill to record a partial or full refund after returning the money. The original bill stays available.</p>}
+      {active === 'refunds' && <p className="ch-hint">Open a bill and use Adjust issued bill to record a partial or full refund after returning the money. The original bill stays available.</p>}
       {active === 'activity' && <p className="ch-hint">Activity loads 10 records at a time. Change the dates to look further back.</p>}
       {validation && <p className="error" role="alert">{validation}</p>}
     </section>
@@ -189,10 +189,10 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
     <div aria-live="polite" className="ch-feedback">{exporting && <p role="status">Preparing your filtered download…</p>}{exportError && <p className="error" role="alert">{exportError}</p>}</div>
     {data && active !== 'activity' && <section className="panel ch-summary" aria-label="All filtered records summary">
       <div><span>All matching records</span><strong>{new Intl.NumberFormat('en-IN').format(data.total)}</strong></div>
-      {(active === 'sales' || active === 'bills') && <><div><span>Sales incl. GST</span><strong>{money(data.summary.sales)}</strong></div><div><span>GST included</span><strong>{money(data.summary.gst)}</strong></div><div><span>Tips, separate</span><strong>{money(data.summary.tips)}</strong></div></>}
-      {active === 'refunds' && <><div><span>Total returned</span><strong>{money(data.summary.amount)}</strong></div><div><span>Sales returned</span><strong>{money(data.summary.salesAmount)}</strong></div><div><span>GST portion</span><strong>{money(data.summary.taxAmount)}</strong></div><div><span>Tips returned</span><strong>{money(data.summary.tipAmount)}</strong></div></>}
+      {(active === 'sales' || active === 'bills') && <><div><span>Sales incl. GST</span><strong>{money(data.summary.sales)}</strong></div><div><span>GST included</span><strong>{money(data.summary.gst)}</strong></div></>}
+      {active === 'refunds' && <><div><span>Total returned</span><strong>{money(data.summary.amount)}</strong></div><div><span>Sales returned</span><strong>{money(data.summary.salesAmount)}</strong></div><div><span>GST portion</span><strong>{money(data.summary.taxAmount)}</strong></div></>}
       {active === 'payments' && <div><span>Recorded payments</span><strong>{money(data.summary.amount)}</strong></div>}
-      <p>Totals cover every matching record across all pages.{(active === 'bills' || active === 'sales') && ' Sales include GST. Sales totals exclude voided bills and tips; refunds are listed separately.'}{method !== 'all' && (active === 'bills' || active === 'sales') && ' The method filter includes each matching bill’s full sales amount.'}{(active === 'sales' || active === 'refunds') && ' Refunds are listed by refund date.'}{active === 'payments' && ' Includes advances. Refunds are listed separately.'}</p>
+      <p>Totals cover every matching record across all pages.{(active === 'bills' || active === 'sales') && ' Sales include GST. Sales totals exclude voided bills; refunds are listed separately.'}{method !== 'all' && (active === 'bills' || active === 'sales') && ' The method filter includes each matching bill’s full sales amount.'}{(active === 'sales' || active === 'refunds') && ' Refunds are listed by refund date.'}{active === 'payments' && ' Includes advances. Refunds are listed separately.'}</p>
     </section>}
     <section className="ch-results" aria-label={labels[active] + ' records'} aria-busy={blocked && !validation}>
       {validation ? <div className="panel"><Empty title="Check your filters" detail="Correct the filters above to load history." /></div> : blocked ? <div className="panel ch-state" role="status"><RefreshCw size={22} aria-hidden="true" /><strong>Loading {labels[active].toLowerCase()}…</strong><span>Fetching matching records and totals.</span></div> : error ? <div className="panel ch-state" role="alert"><strong>Could not load history</strong><p>{error}</p><button type="button" className="btn secondary" onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />Retry History</button></div> : data ? <DataTable key={requestKey} rows={data.items} columns={columns} pageSize={20} mobileCard={mobileCard} empty={'No ' + labels[active].toLowerCase() + ' match these filters'} /> : null}

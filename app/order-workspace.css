@@ -46,6 +46,10 @@
 .ow-menu .section-head, .ow-visit .section-head { margin-bottom: 14px; }
 .ow-menu > .search { width: 100%; margin-bottom: 12px; }
 .ow-menu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 13px; }
+@container order-workspace (min-width: 1400px) {
+  .ow-grid { grid-template-columns: minmax(0, 1fr) minmax(380px, 32%); }
+  .ow-menu-grid { grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); }
+}
 .order-workspace h2,
 .dialog:has(.ow-checkout, .ow-dish-editor, .ow-confirm) .dialog-title h2,
 .ow-checkout h3 {
@@ -132,9 +136,6 @@
 .ow-checkout-payment .payment-row span { overflow-wrap: anywhere; }
 .ow-payment-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ow-payment-actions .primary { flex-grow: 1; }
-.ow-change-tip { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
-.ow-change-tip p { margin-top: 4px; }
-.ow-change-tip .btn { width: 100%; min-height: 44px; white-space: normal; }
 .ow-paid { display: flex; align-items: center; gap: 6px; color: #216244; font-weight: 700; }
 .ow-checkout-actions {
   position: sticky;

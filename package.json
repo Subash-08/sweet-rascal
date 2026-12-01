@@ -8,9 +8,11 @@
     "start": "next start",
     "check": "tsc --noEmit",
     "db:seed": "node scripts/seed-db.cjs",
-    "db:seed:demo": "node scripts/seed-db.cjs --demo"
+    "db:seed:demo": "node scripts/seed-db.cjs --demo",
+    "db:seed:room-food": "node scripts/seed-room-food.cjs"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
     "@fontsource-variable/playfair-display": "^5.3.0",
     "fflate": "^0.8.3",
     "html-to-image": "^1.11.13",

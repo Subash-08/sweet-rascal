@@ -53,13 +53,13 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
   const count = tab === 'Sales' ? bills.length : tab === 'Refunds' ? refunds.length : activity.length;
   function download() {
     if (tab === 'Sales') csvDownload('Sweet-Rascal-Sales-' + from + '-' + to + '.csv', [
-      ['Bill', 'Date', 'Guest', 'Service', 'Sales including GST (INR)', 'GST (INR)', 'Tip (INR)'],
+      ['Bill', 'Date', 'Guest', 'Service', 'Sales including GST (INR)', 'GST (INR)'],
       ...bills.map(bill => { const value = totals(bill.order.items, bill.taxRate, bill.order.discount);
-        return [bill.id, bill.date, guestLabel(bill.order), bill.order.kind || 'Dine-in', value.total / 100, value.tax * 2 / 100, (bill.order.tip || 0) / 100]; }),
+        return [bill.id, bill.date, guestLabel(bill.order), bill.order.kind || 'Dine-in', value.total / 100, value.tax * 2 / 100]; }),
     ]);
     else if (tab === 'Refunds') csvDownload('Sweet-Rascal-Refunds-' + from + '-' + to + '.csv', [
-      ['Reference', 'Bill', 'Time', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Tip returned (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
-      ...refunds.map(refund => [refund.id, refund.billId, refund.at, refund.amount / 100, refund.salesAmount / 100, refund.taxAmount / 100, refund.tipAmount / 100, refund.method, refund.reason, refund.actor, refund.cancelled ? 'Yes' : 'No']),
+      ['Reference', 'Bill', 'Time', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
+      ...refunds.map(refund => [refund.id, refund.billId, refund.at, refund.amount / 100, refund.salesAmount / 100, refund.taxAmount / 100, refund.method, refund.reason, refund.actor, refund.cancelled ? 'Yes' : 'No']),
     ]);
     else csvDownload('Sweet-Rascal-Activity-' + from + '-' + to + '.csv', [
       ['Order', 'Time', 'Staff', 'Action', 'Details'],

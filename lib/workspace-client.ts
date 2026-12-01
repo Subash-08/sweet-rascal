@@ -9,7 +9,7 @@ export async function workspaceRequest(path: string, options: RequestInit = {}) 
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
   const payload = await result.json();
-  if (!result.ok) throw new Error(payload.message || 'The request failed. Please try again.');
+  if (!result.ok) throw Object.assign(new Error(payload.message || 'The request failed. Please try again.'), { status: result.status });
   return payload;
 }
 

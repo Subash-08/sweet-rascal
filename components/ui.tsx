@@ -22,7 +22,9 @@ export function Field({ label, children, wide = false }: { label: string; childr
 }
 
 export function Dialog({ title, description, close, children, large }: { title: string; description?: string; close: () => void; children: ReactNode; large?: boolean }) {
-  return <dialog ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); close(); }}
+  return <dialog ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => {
+    if (event.target === event.currentTarget) { event.preventDefault(); close(); }
+  }}
     onClick={event => { if (event.target === event.currentTarget) close(); }} aria-label={title} className={large ? 'dialog large' : 'dialog'}>
     <div className="dialog-body"><div className="dialog-title"><div><h2>{title}</h2>{description && <p>{description}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={close}><X size={20} /></button></div>{children}</div>
   </dialog>;

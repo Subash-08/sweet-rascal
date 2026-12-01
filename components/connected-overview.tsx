@@ -74,7 +74,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
     ...(owner ? [{ label: 'Total charged', numeric: true, render: (row: HistoryRow) => <b>{money(row.total)}</b> }] : []),
   ];
   const cards = value ? [
-    owner ? { label: 'Net sales today', value: money(value.netSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted · tips excluded' }
+    owner ? { label: 'Net sales today', value: money(value.netSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted' }
       : { label: 'Open orders', value: value.activeCount, icon: Utensils, detail: 'Ready to resume' },
     { label: owner ? 'Bills issued' : 'Bills today', value: value.billsToday, icon: ReceiptText, detail: 'Bills issued today' },
     { label: 'Dining guests', value: value.guests, icon: Users, detail: 'Seated and served today' },
@@ -97,7 +97,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
             <div className="metrics service-metrics">{cards.map(({ label, value: cardValue, icon: Icon, detail }) => <section className="panel metric" key={label}><div className="metric-top"><span className="metric-icon"><Icon size={19} aria-hidden="true" /></span><span>{label}</span></div><strong>{cardValue}</strong><small>{detail}</small></section>)}</div>
             <div className={'dashboard-grid service-grid' + (owner ? '' : ' cashier-grid')}>
               {owner && <section className="panel sales-panel">
-                <div className="section-head"><div><h2>Issued sales</h2><p>Daily sales including GST · tips excluded · before refunds</p></div>
+                <div className="section-head"><div><h2>Issued sales</h2><p>Daily sales including GST · before refunds</p></div>
                   <select className="overview-period" name="overview-days" style={touchTarget} aria-label="Sales overview period" value={days} onChange={event => setDays(event.target.value as '7' | '14')}><option value="7">Last 7 days</option><option value="14">Last 14 days</option></select></div>
                 {value.trend.length ? <ul className="sales-chart" style={{ gridTemplateColumns: `repeat(${value.trend.length}, minmax(0, 1fr))` }} aria-label={'Daily issued sales for the last ' + days + ' days'}>
                   {value.trend.map(point => <li key={point.day} title={shortDate(point.day) + ' · ' + money(point.amount)}>
@@ -118,7 +118,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
               </section>
               <section className="panel dashboard-section"><div className="section-head"><h2>Today’s sales details</h2><ReceiptText size={18} aria-hidden="true" /></div>
                 <dl className="totals"><div><dt>Issued sales including GST</dt><dd>{money(value.sales)}</dd></div><div><dt>Refunded sales today</dt><dd>{money(value.returnedSales)}</dd></div>
-                  <div><dt>Tips on today’s bills</dt><dd>{money(value.tips)}</dd></div><div><dt>Dine-in / parcel bills</dt><dd>{value.dineIn ?? '—'} / {value.parcel ?? '—'}</dd></div></dl>
+                  <div><dt>Dine-in / room food / parcel bills</dt><dd>{value.dineIn ?? '—'} / {value.roomFood ?? '—'} / {value.parcel ?? '—'}</dd></div></dl>
                 <button type="button" className="text-button" style={touchTarget} onClick={() => go('Reports')}>Filter & Download Records<ArrowRight size={15} aria-hidden="true" /></button>
               </section>
             </div>}

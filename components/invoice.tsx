@@ -5,6 +5,8 @@ import { ArrowLeft, Coffee, Download, ExternalLink, MessageCircle, Pencil, Print
 import { type Bill, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals } from '../lib/demo';
 import { Dialog, Title } from './ui';
 import { HeartMark } from './heart-mark';
+import { BillCorrectionDialog, type BillCorrection } from './bill-correction';
+import { workspaceRequest } from '../lib/workspace-client';
 import '../app/invoice.css';
 
 export type InvoiceShareEvent = {
@@ -24,6 +26,7 @@ export type BillPreviewProps = {
   onVoid: () => void;
   onShare?: (event: InvoiceShareEvent) => void;
   onDeparture?: () => void;
+  onCorrect?: (input: BillCorrection) => Promise<void>;
 };
 
 const money = (amount: number) => rupees(amount, true);
@@ -36,9 +39,8 @@ function formatDate(date: string) {
 
 function Mark({ name }: { name: string }) {
   return (
-    <div className="sr-invoice-mark">
-      <HeartMark width={76} />
-      <strong>“{name}”</strong>
+    <div className="sr-invoice-mark" aria-label={name}>
+      <span>Sweet</span><HeartMark width={76} /><span>Rascal</span>
     </div>
   );
 }
@@ -60,34 +62,41 @@ function Choices({ options, value, label }: { options: string[]; value?: string;
 
 function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: boolean }) {
   const { business, order } = bill;
-  const parcel = order.kind === 'Parcel';
   const tableName = bill.tableName ?? table;
   const { subtotal, saving, tax, total } = totals(order.items, bill.taxRate, order.discount);
   const advance = order.advance?.amount ?? 0;
   const tip = order.tip ?? 0;
   const payable = total + tip;
-  const paid = sumPayments(bill.payments);
+  const paid = sumPayments(bill.payments) - (bill.returnedAtCorrection ?? 0);
   const due = Math.max(0, payable - advance - paid);
+  const received = [...(order.advance ? [order.advance] : []), ...bill.payments].reduce((groups, payment) => {
+    groups.set(payment.method, (groups.get(payment.method) ?? 0) + payment.amount);
+    return groups;
+  }, new Map<string, number>());
   const mealOptions = order.session && !sessions.includes(order.session) ? [...sessions, order.session] : sessions;
   const amountRows = [
-    ['Total', subtotal],
+    ['Subtotal', subtotal],
     ...(saving ? [['Discount', -saving]] as const : []),
     [`CGST ${bill.taxRate}%`, tax],
     [`SGST ${bill.taxRate}%`, tax],
-    ['Grand total', total],
-    ...(tip ? [['Voluntary tip', tip], ['Total with tip', payable]] as const : []),
-    ['Advance', advance],
-    ['Balance after advance', Math.max(0, payable - advance)],
-    ['Paid at checkout', paid],
-    ['Amount due', due],
+    ['Grand total', payable],
+    [bill.returnedAtCorrection ? 'Net amount paid' : 'Amount paid', paid + advance],
+    ...(due ? [['Amount due', due]] as const : []),
   ] as const;
+  let dishNumber = 0;
+  const dishRow = (item: Bill['order']['items'][number], key: string) => <tr key={key}>
+    <td>{++dishNumber}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td data-label="Qty">{item.quantity}</td>
+    <td data-label="Unit price">{money(item.price)}</td><td data-label="Amount">{money(item.price * item.quantity)}</td>
+  </tr>;
 
   return (
     <article className="sr-invoice-sheet" data-ink={mono ? 'mono' : 'colour'} aria-label={`Invoice ${bill.id}`}>
       <header className="sr-invoice-head">
         <div className="sr-invoice-stamp">
           <span><b>GSTIN</b> {business.gstin}</span>
-          <span>Itemized bill no. <b>{bill.id}</b></span>
+          <span className="sr-invoice-number">Bill no.<b>{bill.id}</b></span>
+          {bill.roomFood && <span className="sr-invoice-version">Room guest food bill</span>}
+          {!!bill.correctionVersion && <span className="sr-invoice-version">Corrected copy · Version {bill.correctionVersion}</span>}
           <ul aria-label="Guest record">
             <Tick label="Blacklist" checked={order.blacklist === true} />
             <Tick label="No need to blacklist" checked={order.blacklist === false} />
@@ -110,37 +119,31 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
 
       <div className="sr-invoice-visit">
         <dl className="sr-invoice-fields">
+          {bill.roomFood && <><RuledField label="Room">{bill.roomFood.room}</RuledField><RuledField label="Meals from / to">{formatDate(bill.roomFood.from)}{bill.roomFood.from !== bill.roomFood.to ? ' – ' + formatDate(bill.roomFood.to) : ''}</RuledField></>}
           <RuledField label="Dated">{[formatDate(bill.date), bill.time].filter(Boolean).join(' · ')}</RuledField>
           <RuledField label="Guest name">{order.guest}</RuledField>
-          <RuledField label="Handphone no.">{order.guestPhone}</RuledField>
-          <RuledField label="Name of host">{order.host}</RuledField>
+          <RuledField label="Phone number">{order.guestPhone}</RuledField>
+          {!bill.roomFood && <><RuledField label="Name of host">{order.host}</RuledField>
           <RuledField label="Referred by">{order.referral}</RuledField>
           <div className="sr-invoice-field-pair">
             <RuledField label="Pet name">{order.pet}</RuledField>
             <RuledField label="Breed">{order.breed}</RuledField>
-          </div>
-          {!parcel && <div className="sr-invoice-field-pair">
-            <RuledField label="No. of covers">{order.extraCovers == null ? order.covers : `${order.covers} + ${order.extraCovers}`}</RuledField>
-            <RuledField label="Name of table">{tableName || 'Unassigned'}</RuledField>
-          </div>}
+          </div></>}
           <div className="sr-invoice-field-pair">
-            <RuledField label="Order type">{parcel ? `Parcel · ${order.source}` : `Dine-in · ${order.source}`}</RuledField>
-            <RuledField label="Guest type">{order.guestType}</RuledField>
+            <RuledField label="Guests">{order.extraCovers ? `${order.covers} + ${order.extraCovers}` : order.covers}</RuledField>
+            <RuledField label="Name of table">{tableName || (bill.roomFood ? '—' : 'Unassigned')}</RuledField>
           </div>
-          {parcel && tableName && <RuledField label="Name of table">{tableName}</RuledField>}
-          <RuledField label="Nativity">{order.nativity}</RuledField>
-          <RuledField label="Date & time of appointment">{order.source !== 'Walk-in' ? [formatDate(order.date), order.time].filter(Boolean).join(' · ') : ''}</RuledField>
-          {parcel
-            ? <RuledField label="Pickup time">{order.pickupTime?.replace('T', ' · ')}</RuledField>
-            : <RuledField label="Happy time started at">{order.seatedAt}</RuledField>}
+          {!bill.roomFood && <><RuledField label="Place of origin">{order.nativity}</RuledField>
+          <RuledField label="Date & time of appointment">{[formatDate(order.date), order.time || order.seatedAt].filter(Boolean).join(' · ')}</RuledField>
+          <RuledField label="Happy time started at">{order.seatedAt}</RuledField>
           <div className="sr-invoice-field-pair">
             <RuledField label="From">{order.hometown}</RuledField>
             <RuledField label="Place of stay at Yercaud">{order.stay}</RuledField>
-          </div>
+          </div></>}
         </dl>
-        <ul className="sr-invoice-meals" aria-label="Meal session">
+        {!bill.roomFood ? <ul className="sr-invoice-meals" aria-label="Meal session">
           {mealOptions.map(session => <Tick key={session} label={session} checked={session === order.session} />)}
-        </ul>
+        </ul> : <div className="sr-invoice-room-note"><strong>Meals included</strong>{Array.from(new Set(bill.roomFood.groups.map(group => group.session))).map(session => <span key={session}>{session}</span>)}</div>}
       </div>
 
       <table className="sr-invoice-items" aria-label="Itemized dishes">
@@ -149,23 +152,25 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
           <th scope="col">No.</th><th scope="col">Dish savoured</th><th scope="col">Qty</th><th scope="col">Cost per dish</th><th scope="col">Amount</th>
         </tr></thead>
         <tbody>
-          {order.items.map((item, index) => <tr key={`${item.id}-${index}`}>
-            <td>{index + 1}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td>{item.quantity}</td>
-            <td>{money(item.price)}</td><td>{money(item.price * item.quantity)}</td>
-          </tr>)}
+          {bill.roomFood ? bill.roomFood.groups.flatMap(group => [
+            <tr className="sr-invoice-meal-heading" key={group.id + '-heading'}><td colSpan={5}>{formatDate(group.date)} · {group.session}</td></tr>,
+            ...group.items.map((item, index) => dishRow(item, group.id + '-' + index)),
+            <tr className="sr-invoice-meal-subtotal" key={group.id + '-subtotal'}><td colSpan={4}>{group.session} subtotal</td><td>{money(totals(group.items, 0).subtotal)}</td></tr>,
+          ]) : order.items.map((item, index) => dishRow(item, `${item.id}-${index}`))}
           {order.items.length === 0 && <tr><td colSpan={5}>No dishes recorded</td></tr>}
         </tbody>
       </table>
 
+      <section className="sr-invoice-closing">
       <div className="sr-invoice-settlement">
         <div className="sr-invoice-welcome">
           <p className="sr-invoice-script">{business.footer}</p>
           <p>Com. Dr. Vishoo Kaliapa · Signature Chef &amp; Recipe Creator</p>
           <ul aria-label="Recorded payments">
-            {order.advance && <li>Advance · {order.advance.method} · {money(advance)}</li>}
-            {bill.payments.map((payment, index) => <li key={index}>{payment.method} · {money(payment.amount)}</li>)}
+            {Array.from(received, ([method, amount]) => <li key={method}><span>{method} received</span><span>{money(amount)}</span></li>)}
+            {!!bill.returnedAtCorrection && <li className="sr-invoice-returned"><span>Returned to customer</span><span>−{money(bill.returnedAtCorrection)}</span></li>}
           </ul>
-          <strong className="sr-invoice-status">Sample{bill.voided ? ' · Voided' : due === 0 ? ' · Paid' : ''}</strong>
+          <strong className="sr-invoice-status">{bill.voided ? 'Voided' : due === 0 ? 'Paid' : 'Payment pending'}</strong>
         </div>
         <dl className="sr-invoice-totals">
           {amountRows.map(([label, amount]) => (
@@ -179,6 +184,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
         <Choices label="Party relationship" options={relationshipOptions} value={order.relationship} />
         <Choices label="Guest rating" options={ratingOptions} value={order.rating} />
       </footer>
+      </section>
     </article>
   );
 }
@@ -230,16 +236,23 @@ function ShareInvoice({ bill, close, onShare, download, downloading }: Pick<Bill
   );
 }
 
-export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, onVoid, onShare, onDeparture, refunds = [] }: BillPreviewProps) {
+export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, onVoid, onShare, onDeparture, refunds = [], onCorrect }: BillPreviewProps) {
   const [mono, setMono] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const preview = useRef<HTMLDivElement>(null);
   const downloadLock = useRef(false);
+  const [correcting, setCorrecting] = useState(false);
+  const [original, setOriginal] = useState<Bill>();
+  const [history, setHistory] = useState<{ id: string; reason: string; at: string; actor: string; after: Bill }[]>();
+  const billRefunds = refunds.filter(refund => refund.billId === bill.id);
+  const returned = refundTotal(billRefunds, bill.id);
+  const paid = (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments);
   const number = whatsappNumber(bill.order.guestPhone ?? '');
   const message = `Hello, here is your bill ${bill.id} from ${bill.business.name}. Thank you for your order!`;
-  async function download() {
+  if (original) return <BillPreview bill={original} table={table} close={() => setOriginal(undefined)} backLabel="Back to current bill" canVoid={false} onVoid={() => {}} />;
+  async function download(print = false) {
     if (downloadLock.current) return;
     const sheet = preview.current?.querySelector<HTMLElement>('.sr-invoice-sheet');
     if (!sheet) return;
@@ -248,7 +261,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
     setDownloadError('');
     try {
       const { downloadInvoicePdf } = await import('../lib/invoice-pdf');
-      await downloadInvoicePdf(sheet, bill.id);
+      await downloadInvoicePdf(sheet, bill.id, print);
     } catch (error) { setDownloadError(error instanceof Error ? error.message : 'PDF could not be prepared. Try Print A4.'); }
     finally { downloadLock.current = false; setDownloading(false); }
   }
@@ -268,7 +281,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
             <button className="icon-button" type="button" aria-label="Change WhatsApp number" onClick={() => setShareOpen(true)}><Pencil size={16} /></button>
           </div> : <button className="btn secondary" type="button" onClick={() => setShareOpen(true)}><MessageCircle size={16} /> WhatsApp</button>)}
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download()}><Download size={16} /> {downloading ? 'Preparing PDF…' : 'Download PDF'}</button>
-          <button className="btn primary" type="button" onClick={() => window.print()}><Printer size={16} /> Print A4</button>
+          <button className="btn primary" type="button" disabled={downloading} onClick={() => void download(true)}><Printer size={16} /> Print A4</button>
         </>} />
       </div>
       {downloadError && <p className="sr-invoice-controls error" role="alert">{downloadError}</p>}
@@ -278,9 +291,34 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
         <button type="button" className="btn secondary" onClick={onDeparture}>{bill.order.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure'}</button>
       </div>}
       <InvoiceSheet bill={bill} table={table} mono={mono} />
-      {refunds.some(refund => refund.billId === bill.id) && <section className="panel sr-invoice-controls section-spacing"><h2>Refund history</h2>{refunds.filter(refund => refund.billId === bill.id).map(refund => <p key={refund.id}>{rupees(refund.amount, true)} · {refund.method} · {refund.reason}{refund.cancelled ? ' · Bill cancelled' : ''}</p>)}</section>}
-      {canVoid && !bill.voided && refundTotal(refunds, bill.id) < (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments) &&
-        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>Refund / cancel bill</button></div>}
+      {billRefunds.length > 0 && <section className="panel sr-invoice-controls bill-adjustments section-spacing">
+        <h2>Refund history</h2>
+        <p>Payments received {rupees(paid, true)} · Returned {rupees(returned, true)} · Net paid {rupees(Math.max(0, paid - returned), true)}</p>
+        <ul>{billRefunds.map(refund => <li key={refund.id}>
+          <strong>{rupees(refund.amount, true)} · {refund.method}</strong>
+          <span>{refund.reason}{refund.cancelled ? ' · Bill cancelled' : ''}</span>
+        </li>)}</ul>
+      </section>}
+      {canVoid && !bill.voided && !billRefunds.some(refund => refund.cancelled) && returned < paid &&
+        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>Adjust issued bill</button></div>}
+      {onCorrect && !bill.voided && !billRefunds.some(refund => refund.cancelled) && <div className="sr-invoice-controls sr-invoice-admin">
+        <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>
+      </div>}
+      {!!bill.correctionVersion && <section className="panel sr-invoice-controls bill-adjustments">
+        <h2>Correction history</h2><p>Current version {bill.correctionVersion}. Original invoice retained.</p>
+        <button className="btn secondary" onClick={async () => {
+          try { const result = await workspaceRequest('invoice?' + new URLSearchParams({ id: bill.id })); setHistory(result.corrections); }
+          catch (error) { setDownloadError(error instanceof Error ? error.message : 'Could not load corrections.'); }
+        }}>Show corrections</button>
+        {history?.map(entry => <p key={entry.id}>{entry.at} · {entry.actor} · {entry.reason}</p>)}
+        <button className="btn secondary" onClick={async () => {
+          try { setOriginal((await workspaceRequest('invoice?' + new URLSearchParams({ id: bill.id }))).originalBill); }
+          catch (error) { setDownloadError(error instanceof Error ? error.message : 'Could not load original bill.'); }
+        }}>View original invoice</button>
+      </section>}
+      {correcting && onCorrect && <BillCorrectionDialog bill={bill} returned={returned} close={() => setCorrecting(false)} save={async input => {
+        await onCorrect(input); setCorrecting(false); setHistory(undefined);
+      }} />}
       {shareOpen && !bill.voided && <ShareInvoice bill={bill} close={() => setShareOpen(false)} onShare={onShare} download={() => void download()} downloading={downloading} />}
     </div>
   );

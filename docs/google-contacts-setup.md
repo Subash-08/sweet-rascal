@@ -2,6 +2,10 @@
 
 This pilot writes to one restaurant Google account. When the owner or an authorized staff browser saves a customer, Sweet Rascal tries to save the contact to Google. The phone must be signed in to that same account with Contacts sync enabled. Google controls when the contact becomes visible on the phone.
 
+For each additional contact, choose **Under this customer**, **As a separate contact**, or **Keep in Sweet Rascal only**. The first option adds the number to the customer's Google contact, using the person's name as the number label. Enter the customer's main mobile number before grouping. Existing separate Google contacts stay separate. If a number already belongs to another Google contact, resolve the duplicate in Google Contacts before retrying.
+
+The customer profile shows the Google destination below each additional number. A duplicate error identifies the conflicting number, whether it is the main number or an additional person, and the name on the existing Google contact. This reason appears in the toast and remains on the profile. Open **Check in Google Contacts**, select the connected restaurant account, and search the customer or number. If the web contact contains the numbers but the phone does not, check phone account synchronization. If the web contact has only one number, review the additional contacts' destination, save, and retry sync.
+
 With the connected foundation enabled through MONGODB_URI, sign in to Sweet Rascal as Owner to connect Google. Staff accounts can then sync saved customers through their application session. The encrypted Google token and a shared mutation lock are stored in MongoDB. The access-code steps below apply to the browser-only pilot. See the [current setup checklist](production-foundation-checklist.md) for the Atlas-backed workspace.
 
 ## Set up once
