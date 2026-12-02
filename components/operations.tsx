@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, contactNoteMaxLength, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
@@ -177,7 +177,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     <Field label="Name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
     <Field label="Mobile number"><input name="phone" type="tel" placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
-    <Field label="Phone contact note" wide><textarea name="contactNote" rows={2} maxLength={500} defaultValue={guest?.contactNote} /></Field>
+    <Field label="Phone contact note" wide><textarea name="contactNote" rows={2} maxLength={contactNoteMaxLength} defaultValue={guest?.contactNote} /></Field>
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
     <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" disabled={companions.length >= 10} onClick={() => setCompanions([...companions, { id: recordId('companion'), name: '', phone: '', googleMode: 'grouped' }])}><Plus size={14} /> Add</button></div>
       {companions.map((item, index) => {

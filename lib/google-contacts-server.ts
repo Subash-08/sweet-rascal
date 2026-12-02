@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { connectDatabase, databaseConfigured } from './server/database';
 import { IntegrationModel, LockModel } from './server/models';
+import { contactNoteMaxLength } from './demo';
 
 export const contactScope = 'https://www.googleapis.com/auth/contacts';
 export const cookieName = 'sr_contact_access';
@@ -147,7 +148,8 @@ export function contactInput(raw: unknown): Contact {
   if (!value || typeof value.id !== 'string' || !/^(guest|companion)-[a-f\d-]{36}$/i.test(value.id) ||
       typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 ||
       typeof value.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(value.phone) || !normalPhone(value.phone) ||
-      typeof value.note !== 'string' || value.note.length > 500) throw new ContactError(400, 'Enter a name, valid mobile number and a note of up to 500 characters.');
+      typeof value.note !== 'string') throw new ContactError(400, 'Enter a name and valid mobile number.');
+  if (value.note.length > contactNoteMaxLength) throw new ContactError(400, 'Phone contact note must be 3,000 characters or fewer.');
   const additionalPhones = value.additionalPhones ?? [];
   if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
     !item || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 120 ||

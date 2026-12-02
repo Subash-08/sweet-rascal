@@ -32,7 +32,7 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       .pdf-page .sr-invoice-head { gap: 7px; margin-bottom: 8px; }
       .pdf-page .sr-invoice-visit { gap: 9px; margin-bottom: 9px; }
       .pdf-page .sr-invoice-field { padding: 3px 1px; }
-      .pdf-page .sr-invoice-items :is(th, td) { padding: 4px 6px; font-size: inherit; }
+      .pdf-page .sr-invoice-items :is(th, td) { padding: 4px 6px; }
       .pdf-page .sr-invoice-items tbody td { height: auto; }
       .pdf-page .sr-invoice-choices { padding: 4px 6px; gap: 4px 9px; }
       .pdf-page .sr-invoice-reverse { margin: 0; border: 0; }

@@ -120,7 +120,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
   const usedRows = Math.max(1, order.items.length) + (bill.roomFood?.groups.length ?? 0) * 2;
   const blankRows = Math.max(0, 12 - usedRows);
   let dishNumber = 0;
-  const dishRow = (item: Bill['order']['items'][number], key: string) => <tr key={key}>
+  const dishRow = (item: Bill['order']['items'][number], key: string) => <tr className="sr-invoice-dish-row" key={key}>
     <td>{++dishNumber}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td data-label="Qty">{item.quantity}</td>
     <td data-label="Unit price">{money(item.price)}</td><td data-label="Amount">{money(item.price * item.quantity)}</td>
   </tr>;

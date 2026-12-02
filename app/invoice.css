@@ -220,6 +220,7 @@
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
+  font-size: inherit;
 }
 
 .sr-invoice-items col:first-child,
@@ -248,6 +249,10 @@
 
 .sr-invoice-items tbody td {
   height: 32px;
+}
+
+.sr-invoice-items .sr-invoice-dish-row > td {
+  font-size: .92em;
 }
 
 .sr-invoice-items :is(th, td):nth-child(3),
