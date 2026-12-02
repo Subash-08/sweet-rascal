@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, Trash2, Users, Utensils } from 'lucide-react';
 import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, methods, parseMoney, rupees, serviceDay, sessions, shortDate, totals } from '../lib/demo';
-import { type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomEvent, roomInvoice, roomSampleMenu, roomSession, roomTime, roomTotals } from '../lib/room-food-preview';
+import { type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomEvent, roomInvoice, roomItems, roomSampleMenu, roomSession, roomTime, roomTotals } from '../lib/room-food-preview';
 import { seedRoomFood } from '../lib/room-food-preview';
 import { Badge, DataTable, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { GuestEditor } from './operations';
@@ -15,7 +15,7 @@ import type { RoomAction } from '../lib/server/room-food';
 import Link from 'next/link';
 import '../app/room-food.css';
 
-const money = (amount: number) => rupees(amount, true);
+const money = (amount: number) => rupees(amount);
 type View = 'Open bills' | 'Issued bills' | 'Payments' | 'Customers' | 'Activity' | 'Sales';
 
 export function RoomGuestFood({ role, business, dishes, tables, storageScope, connected, focusId, occupied, onSaved, openInvoice, saveCustomer }: { role: Role; business: Business; dishes: Dish[]; tables: Table[]; storageScope: string; connected?: boolean; focusId?: string; occupied: string[]; onSaved: () => void; openInvoice: (id: string) => void; saveCustomer: (guest: Guest) => Promise<Guest> }) {
@@ -171,7 +171,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       </div><aside className="rf-summary panel"><h2>Food bill summary</h2><p>Room {active.room} · {active.guest}</p><dl className="totals"><div><dt>Food subtotal</dt><dd>{money(roomTotals(active).subtotal)}</dd></div><div><dt>CGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div><dt>SGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div className="total-line"><dt>Grand total</dt><dd>{money(roomTotals(active).total)}</dd></div><div><dt>Payments received</dt><dd>{money(roomTotals(active).paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(roomTotals(active).balance)}</dd></div></dl>
         {active.meals.some(meal => meal.status === 'Draft') && <p className="rf-warning">Draft meals are not charged. Save or remove them before issuing the bill.</p>}
         {active.bill ? <button className="btn primary" onClick={() => showInvoice(active)}><ReceiptText size={17} />Open invoice</button> : <>
-          <button className="btn primary" disabled={!roomTotals(active).total} onClick={() => setPayment({ id: active.id, settle: true })}><ReceiptText size={17} />Settle food bill</button>
+          <button className="btn primary" disabled={!roomItems(active).length} onClick={() => setPayment({ id: active.id, settle: true })}><ReceiptText size={17} />Settle food bill</button>
           <button className="btn secondary" disabled={roomTotals(active).balance <= 0} onClick={() => setPayment({ id: active.id, settle: false })}>Record partial payment</button>
           <button className="text-button" onClick={() => setConfirm({ title: 'Remove food bill?', detail: 'Only a food bill with no recorded payments can be removed.', run: async reason => {
             const row = current.current.accounts.find(account => account.id === active.id)!;
@@ -198,7 +198,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       {safeView === 'Activity' && <section className="panel rf-activity"><h2>Recent activity</h2><p className="hint">Latest 50 preview actions.</p>{events.length ? events.map(event => <p key={event.id}><strong>{event.action} · Room {event.account.room}</strong><small>{new Date(event.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} · {event.actor} · {event.detail}</small></p>) : <Empty title="No activity yet" detail="Add a meal or record a payment to see its time and details here." />}</section>}
       {safeView === 'Sales' && role === 'Owner' && <section className="panel"><div className="section-head"><div><h2>Room food sales preview</h2><p>Each issued food invoice counts once. Open meals are not sales.</p></div><button className="btn secondary" disabled={Boolean(from && to && from > to)} onClick={exportSales}><Download size={16} />Download CSV</button></div><div className="form-grid"><Field label="Issued from"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field><Field label="Issued to"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field></div>{from && to && from > to && <p className="error" role="alert">Choose an end date on or after the start date.</p>}<p className="rf-sales-total">{money(sales.reduce((sum, account) => sum + roomTotals(account).total, 0))}<small>{sales.length} issued bills · including GST</small></p><DataTable rows={sales} columns={[{ label: 'Bill', render: account => <button className="text-button" onClick={() => showInvoice(account)}>{account.bill!.id}</button> }, { label: 'Room', render: account => account.room }, { label: 'Guest', render: account => account.guest }, { label: 'Meals', render: account => account.meals.length }, { label: 'Total incl. GST', numeric: true, render: account => money(roomTotals(account).total) }]} empty="No issued preview bills" /></section>}
     </>}
-    {active && !active.bill && !invoiceAccount && <div className="rf-mobile-actions"><span>Balance<strong>{money(roomTotals(active).balance)}</strong></span><button className="btn secondary" aria-label="Add meal to food bill" onClick={() => setMealEditor({ accountId: active.id })}><Plus size={15} />Add meal</button><button className="btn primary" disabled={!roomTotals(active).total} onClick={() => setPayment({ id: active.id, settle: true })}>Settle</button></div>}
+    {active && !active.bill && !invoiceAccount && <div className="rf-mobile-actions"><span>Balance<strong>{money(roomTotals(active).balance)}</strong></span><button className="btn secondary" aria-label="Add meal to food bill" onClick={() => setMealEditor({ accountId: active.id })}><Plus size={15} />Add meal</button><button className="btn primary" disabled={!roomItems(active).length} onClick={() => setPayment({ id: active.id, settle: true })}>Settle</button></div>}
     {newBill && <RoomGuestForm connected={Boolean(connected)} initial={newBill.account ?? newBill.repeat} editing={Boolean(newBill.account)} customers={preview.customers} close={() => setNewBill(undefined)} addCustomer={() => setCustomerEditor(true)} save={async (values, reason) => {
       const previous = newBill.account;
       if (connected) {
@@ -209,7 +209,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       if (duplicate) return 'This guest already has an open food bill for this room. Open that bill instead.';
       if (previous) updateAccount(previous.id, row => ({ ...row, ...values }), 'Guest / room updated', reason);
       else {
-        const next: RoomFoodAccount = { ...values, id: 'RF-PREVIEW-' + crypto.randomUUID().slice(0, 8), date: serviceDay(), taxRate: business.taxRate, business: structuredClone(business), meals: [], payments: [], events: [roomEvent(role, 'Food bill opened', values.room + ' · ' + values.guest)] };
+        const next: RoomFoodAccount = { ...values, id: 'RF-PREVIEW-' + crypto.randomUUID().slice(0, 8), date: serviceDay(), taxRate: business.taxRate, roundToRupee: true, business: structuredClone(business), meals: [], payments: [], events: [roomEvent(role, 'Food bill opened', values.room + ' · ' + values.guest)] };
         change({ ...current.current, accounts: [...current.current.accounts, next] }); setSelected(next.id); setInvoice(undefined);
       }
       setNewBill(undefined); setMessage(previous ? 'Guest details updated.' : 'Food bill opened. Add the first meal.');
@@ -236,7 +236,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       const account = current.current.accounts.find(row => row.id === payment.id);
       if (!account || account.bill) return 'This food bill is already issued.';
       if (connected) { const saved = await submit({ type: 'issue', confirmedServed }, account); setPayment(undefined); showInvoice(saved); return; }
-      if (!roomTotals(account).total || roomTotals(account).balance !== 0 || account.meals.some(meal => meal.status === 'Draft')) return 'Save all drafts and record the full remaining balance before issuing.';
+      if (!roomItems(account).length || roomTotals(account).balance !== 0 || account.meals.some(meal => meal.status === 'Draft')) return 'Save all drafts and record the full remaining balance before issuing.';
       const id = 'PREVIEW-RF-' + String(current.current.accounts.filter(row => row.bill).length + 1).padStart(3, '0');
       updateAccount(account.id, row => ({ ...row, meals: row.meals.map(meal => ({ ...meal, status: 'Food served' })), bill: roomInvoice(row, id) }), 'Food bill issued', id);
       setPayment(undefined); setInvoice(account.id); setSelected(undefined);
@@ -328,6 +328,6 @@ function RoomFoodPayment({ account, settle, record, issue, close, connected, rec
     {hasDraft && <p className="rf-warning">Save or remove the draft meals before issuing this bill.</p>}
     {settle && unserved && <label className="check-field"><input type="checkbox" checked={served} onChange={event => setServed(event.target.checked)} />I checked that all listed dishes have been served</label>}
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || amounts.balance !== 0 || !amounts.total || hasDraft || unserved && !served} onClick={() => void perform(() => issue(served))}>Issue food bill</button>}</div>
+    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || amounts.balance !== 0 || !roomItems(account).length || hasDraft || unserved && !served} onClick={() => void perform(() => issue(served))}>Issue food bill</button>}</div>
   </Dialog>;
 }

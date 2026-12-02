@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { ArrowRight, ArrowUpRight, CalendarDays, Clock3, IndianRupee, LayoutGrid, Plus, ReceiptText, Users, Utensils, Wallet } from 'lucide-react';
-import { type Bill, type Database, type Refund, type Role, type Visit, payable, refundTotal, rupees, serviceDay, shortDate, timeZone, totals } from '../lib/demo';
+import { type Bill, type Database, type Refund, type Role, type Visit, payable, refundTotal, rupees, serviceDay, shortDate, timeZone, visitTotals } from '../lib/demo';
 import { Badge, DataTable, Empty } from './ui';
 import { TicketCard } from './ticket-card';
 
@@ -22,7 +22,7 @@ function SalesChart({ bills, openReports }: { bills: Bill[]; openReports: () => 
   const [range, setRange] = useState('7');
   const today = serviceDay();
   const days = Array.from({ length: Number(range) }, (_, index) => daysBefore(today, Number(range) - 1 - index));
-  const amounts = days.map(day => bills.reduce((sum, bill) => !bill.voided && bill.date === day ? sum + totals(bill.order.items, bill.taxRate, bill.order.discount).total : sum, 0));
+  const amounts = days.map(day => bills.reduce((sum, bill) => !bill.voided && bill.date === day ? sum + visitTotals(bill.order, bill.taxRate).total : sum, 0));
   const groups = range === '14' ? days.filter((_, index) => index % 2 === 0).map((day, index) => ({ day, end: days[index * 2 + 1], amount: amounts[index * 2] + amounts[index * 2 + 1] })) : days.map((day, index) => ({ day, end: day, amount: amounts[index] }));
   const max = Math.max(...groups.map(group => group.amount), 1);
   const total = amounts.reduce((sum, amount) => sum + amount, 0);
@@ -70,7 +70,7 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
   const active = data.orders.filter(order => order.status === 'Open' && !order.guestLeftAt);
   const upcoming = data.orders.filter(order => order.status === 'Upcoming').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const billsToday = data.bills.filter(bill => bill.date === today && !bill.voided);
-  const sales = billsToday.reduce((sum, bill) => sum + totals(bill.order.items, bill.taxRate, bill.order.discount).total, 0);
+  const sales = billsToday.reduce((sum, bill) => sum + visitTotals(bill.order, bill.taxRate).total, 0);
   const refundsToday = (data.refunds ?? []).filter(refund => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date(refund.at)) === today);
   const returnedSales = refundsToday.reduce((sum, refund) => sum + refund.salesAmount, 0);
   const topDishes = new Map<string, number>();

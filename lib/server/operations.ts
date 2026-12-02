@@ -6,7 +6,7 @@ import type { ClientSession } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
 import { connectDatabase } from './database';
 import { AuditModel, BusinessModel, CatalogModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, RoomCommandModel, UserModel, ensureReadIndexes } from './models';
-import { discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sumPayments, totals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
+import { discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sumPayments, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
 
 const text = z.string().max(2000);
 const key = z.string().max(100);
@@ -187,6 +187,7 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
   const settings = await business(session);
   const menu = await catalog(session);
   value.taxRate = previous?.taxRate ?? settings.taxRate;
+  value.roundToRupee = previous ? previous.roundToRupee : true;
   if (value.staffId && !await UserModel.exists({ _id: value.staffId, active: true }).session(session)) throw new ApiError(400, 'Choose an active waiter.');
   if (value.guestId && !await CustomerModel.exists({ _id: value.guestId }).session(session)) throw new ApiError(400, 'Choose an existing customer or clear the customer selection.');
   if ((issuing || value.status === 'Open') && value.kind !== 'Parcel' && !value.table) throw new ApiError(400, 'Choose a dining table. Parcel orders do not need a table.');
@@ -358,7 +359,7 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
     if (alreadyReturned !== undefined && alreadyReturned !== returned) throw new ApiError(409, 'Another refund was recorded. Reopen this bill and check its refund history before continuing.');
     const remaining = refundableBalance(bill, returned);
     if (value.amount > remaining || value.cancelled && value.amount !== remaining) throw new ApiError(409, 'Check the remaining refundable balance. Reopen this bill.');
-    const total = totals(bill.order.items, bill.taxRate, bill.order.discount);
+    const total = visitTotals(bill.order, bill.taxRate);
     const salesRemaining = Math.max(0, total.total - previous.reduce((sum, row) => sum + row.salesAmount, 0) + (bill.returnedSalesAtCorrection ?? 0));
     const taxRemaining = Math.max(0, total.tax * 2 - previous.reduce((sum, row) => sum + row.taxAmount, 0) + (bill.returnedTaxAtCorrection ?? 0));
     const salesAmount = Math.min(value.amount, salesRemaining);
@@ -436,7 +437,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     const payments = [...previous.payments];
     if (difference > 0) payments.push({ amount: difference, method: value.method, date: serviceDay() });
     if (difference < 0) {
-      const oldTotals = totals(previous.order.items, previous.taxRate, previous.order.discount);
+      const oldTotals = visitTotals(previous.order, previous.taxRate);
       const remainingSales = Math.max(0, oldTotals.total - refunds.reduce((sum, row) => sum + row.salesAmount, 0) + (previous.returnedSalesAtCorrection ?? 0));
       const salesAmount = Math.min(-difference, remainingSales);
       refund = { id: value.id, billId: value.billId, amount: -difference, salesAmount,

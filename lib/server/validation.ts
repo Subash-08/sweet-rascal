@@ -17,7 +17,7 @@ export const customerInput = z.object({
 export const businessInput = z.object({
   name: z.string().trim().min(1).max(120), address: z.string().trim().min(1).max(500),
   phone: z.string().trim().min(1).max(24), gstin: z.string().trim().max(15),
-  footer: z.string().max(240), taxRate: z.number().min(0).max(50).multipleOf(.01),
+  footer: z.string().max(240), taxRate: z.number().min(0).max(50).multipleOf(.005),
   staffDiscountLimit: z.number().min(0).max(100).multipleOf(.01), contactSync: z.boolean(),
   revision: z.number().int().nonnegative(),
 });

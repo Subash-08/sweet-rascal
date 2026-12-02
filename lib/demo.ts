@@ -35,6 +35,7 @@ export type OrderEvent = { id: string; at: string; actor: string; action: string
 export type Visit = {
   revision?: number;
   taxRate?: number;
+  roundToRupee?: boolean;
   tip?: number;
   kind?: 'Dine-in' | 'Parcel' | 'Room guest food'; roomTables?: string[]; roomLabel?: string; guestPhone?: string; hometown?: string; stay?: string; nativity?: string;
   extraCovers?: number; guestType?: string; relationship?: string; rating?: string; blacklist?: boolean; pickupTime?: string;
@@ -61,15 +62,20 @@ export const refundableBalance = (bill: Bill, returned: number) => Math.max(0, (
 export function discountAmount(discount: Pick<Discount, 'kind' | 'value'>, subtotal: number) {
   return discount.kind === 'percent' ? Math.round(subtotal * discount.value / 100) : discount.value;
 }
-export function totals(items: Line[], taxRate: number, discount?: Discount) {
+export function totals(items: Line[], taxRate: number, discount?: Discount, roundToRupee = false) {
   const subtotal = items.reduce((sum, line) => sum + line.quantity * line.price, 0);
   const saving = discount && !discount.pending && discount.subtotal === subtotal ? discountAmount(discount, subtotal) : 0;
   const net = subtotal - saving;
   const tax = Math.round(net * taxRate / 100);
-  return { subtotal, saving, net, tax, total: net + tax * 2 };
+  const beforeRounding = net + tax * 2;
+  const total = roundToRupee ? Math.round(beforeRounding / 100) * 100 : beforeRounding;
+  return { subtotal, saving, net, tax, roundOff: total - beforeRounding, total };
 }
+export const visitTotals = (order: Visit, taxRate: number) =>
+  totals(order.items, order.taxRate ?? taxRate, order.discount, order.roundToRupee);
+
 export function payable(order: Visit, taxRate: number) {
-  return totals(order.items, order.taxRate ?? taxRate, order.discount).total + (order.tip ?? 0);
+  return visitTotals(order, taxRate).total + (order.tip ?? 0);
 }
 export function parseMoney(value: string) {
   if (!/^\d{1,7}(\.\d{1,2})?$/.test(value.trim())) return NaN;

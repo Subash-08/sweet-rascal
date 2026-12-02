@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Download, FileText, Filter } from 'lucide-react';
-import { type Bill, type Database, type Visit, methods, rupees, serviceDay, shortDate, timeZone, totals } from '../lib/demo';
+import { type Bill, type Database, type Visit, methods, rupees, serviceDay, shortDate, timeZone, visitTotals } from '../lib/demo';
 import { guestLabel } from './overview';
 import { DataTable, Field, SearchInput, Title } from './ui';
 import { TicketCard } from './ticket-card';
@@ -47,14 +47,14 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
     .filter(event => inRange(inServiceDay(event.at)) && (service === 'All service' || event.kind === service) &&
       matches([event.orderId, event.actor, event.action, event.detail].join(' ')))
     .sort((a, b) => b.at.localeCompare(a.at));
-  const sales = bills.reduce((sum, bill) => sum + totals(bill.order.items, bill.taxRate, bill.order.discount).total, 0);
+  const sales = bills.reduce((sum, bill) => sum + visitTotals(bill.order, bill.taxRate).total, 0);
   const refundAmount = refunds.reduce((sum, refund) => sum + refund.amount, 0);
-  const gst = bills.reduce((sum, bill) => sum + totals(bill.order.items, bill.taxRate, bill.order.discount).tax * 2, 0);
+  const gst = bills.reduce((sum, bill) => sum + visitTotals(bill.order, bill.taxRate).tax * 2, 0);
   const count = tab === 'Sales' ? bills.length : tab === 'Refunds' ? refunds.length : activity.length;
   function download() {
     if (tab === 'Sales') csvDownload('Sweet-Rascal-Sales-' + from + '-' + to + '.csv', [
       ['Bill', 'Date', 'Guest', 'Service', 'Sales including GST (INR)', 'GST (INR)'],
-      ...bills.map(bill => { const value = totals(bill.order.items, bill.taxRate, bill.order.discount);
+      ...bills.map(bill => { const value = visitTotals(bill.order, bill.taxRate);
         return [bill.id, bill.date, guestLabel(bill.order), bill.order.kind || 'Dine-in', value.total / 100, value.tax * 2 / 100]; }),
     ]);
     else if (tab === 'Refunds') csvDownload('Sweet-Rascal-Refunds-' + from + '-' + to + '.csv', [
@@ -87,13 +87,13 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
         <strong>{tab === 'Sales' ? rupees(sales, true) : tab === 'Refunds' ? rupees(refundAmount, true) + ' returned' : ''}</strong>
         {tab === 'Sales' && <small>Includes {rupees(gst, true)} GST. Refunds are listed by refund date in the Refunds tab.</small>}
       </section>
-      {tab === 'Sales' ? <DataTable key={tab + from + to + method + service + query} rows={bills} empty="No sales match these filters" mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={bill.date + ' · ' + (bill.order.kind || 'Dine-in')} status={<FileText size={17} />} amount={<b>{rupees(totals(bill.order.items, bill.taxRate, bill.order.discount).total, true)}</b>} action="View bill" onOpen={() => viewBill(bill)} />}
+      {tab === 'Sales' ? <DataTable key={tab + from + to + method + service + query} rows={bills} empty="No sales match these filters" mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={bill.date + ' · ' + (bill.order.kind || 'Dine-in')} status={<FileText size={17} />} amount={<b>{rupees(visitTotals(bill.order, bill.taxRate).total, true)}</b>} action="View bill" onOpen={() => viewBill(bill)} />}
         columns={[
           { label: 'Bill', render: bill => <button className="text-button" onClick={() => viewBill(bill)}>{bill.id}</button> },
           { label: 'Date', render: bill => bill.date, sort: bill => bill.date },
           { label: 'Guest', render: bill => guestLabel(bill.order), sort: bill => guestLabel(bill.order) },
           { label: 'Service', render: bill => bill.order.kind || 'Dine-in' },
-          { label: 'Sales incl. GST', numeric: true, render: bill => rupees(totals(bill.order.items, bill.taxRate, bill.order.discount).total, true) },
+          { label: 'Sales incl. GST', numeric: true, render: bill => rupees(visitTotals(bill.order, bill.taxRate).total, true) },
         ]} /> : tab === 'Refunds' ? <DataTable rows={refunds} empty="No refunds match these filters" mobileCard={refund => <TicketCard reference={refund.billId} guest={rupees(refund.amount, true) + ' returned'} context={refund.reason + ' · ' + refund.actor} status={<span>{refund.cancelled ? 'Cancelled' : 'Refunded'}</span>} />}
           columns={[
             { label: 'Bill', render: refund => <button className="text-button" onClick={() => { const bill = data.bills.find(bill => bill.id === refund.billId); if (bill) viewBill(bill); }}>{refund.billId}</button> },

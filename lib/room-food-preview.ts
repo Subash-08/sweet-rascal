@@ -1,9 +1,10 @@
-import { type Bill, type Business, type Guest, type Line, type OrderEvent, type Payment, type PaymentReversal, type RoomFoodGroup, emptyVisit, initialData, serviceDay, sumPayments, totals } from './demo';
+import { type Bill, type Business, type Guest, type Line, type OrderEvent, type Payment, type PaymentReversal, type RoomFoodGroup, emptyVisit, initialData, serviceDay, sumPayments, totals, visitTotals } from './demo';
 
 export type RoomMeal = RoomFoodGroup & { table: string; tableReleased?: boolean; changeReason?: string; status: 'Draft' | 'Order taken' | 'Food served' };
 export type RoomPayment = Payment & { id: string; at: string };
 export type RoomFoodAccount = {
   id: string; revision?: number; room: string; guestId: string; guest: string; phone: string; guests: number;
+  roundToRupee?: boolean;
   date: string; taxRate: number; business: Business; meals: RoomMeal[]; payments: RoomPayment[]; paymentReversals?: PaymentReversal[]; events: OrderEvent[]; bill?: Bill;
 };
 export type RoomFoodPreview = { version: 1; accounts: RoomFoodAccount[]; customers: Guest[] };
@@ -13,7 +14,7 @@ export const roomEvent = (actor: string, action: string, detail = ''): OrderEven
 export const roomItems = (account: RoomFoodAccount) => account.meals.filter(meal => meal.status !== 'Draft').flatMap(meal => meal.items);
 export const roomTotals = (account: RoomFoodAccount) => {
   const billed = account.bill;
-  const amounts = totals(billed?.order.items ?? roomItems(account), account.taxRate, billed?.order.discount);
+  const amounts = billed ? visitTotals(billed.order, billed.taxRate) : totals(roomItems(account), account.taxRate, undefined, account.roundToRupee);
   const paid = billed ? sumPayments(billed.payments) - (billed.returnedAtCorrection ?? 0) : sumPayments(account.payments);
   return { ...amounts, paid, balance: amounts.total - paid };
 };
@@ -31,7 +32,7 @@ export function roomInvoice(account: RoomFoodAccount, id: string): Bill {
   return { id, date: serviceDay(), time: roomTime(), business: account.business, taxRate: account.taxRate,
     payments: account.payments.map(({ amount, method, date }) => ({ amount, method, date })),
     order: { ...emptyVisit('Staff'), id: account.id, date: account.date, time: groups[0]?.time ?? '', guestId: account.guestId,
-      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, status: 'Billed', guestType: 'Room guest' },
+      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, roundToRupee: account.roundToRupee, status: 'Billed', guestType: 'Room guest' },
     roomFood: { room: account.room, from: groups[0]?.date ?? account.date, to: groups.at(-1)?.date ?? account.date,
       groups: groups.map(({ id, date, time, session, items }) => ({ id, date, time, session, items })) } };
 }

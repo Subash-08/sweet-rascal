@@ -54,6 +54,8 @@ function financialStages(): PipelineStage[] {
     { $set: { _net: { $subtract: ['$_subtotal', '$_saving'] }, _tip: { $ifNull: ['$payload.order.tip', 0] } } },
     { $set: { _tax: { $floor: { $add: [{ $divide: [{ $multiply: ['$_net', '$payload.taxRate'] }, 100] }, 0.5] } } } },
     { $set: { _sales: { $add: ['$_net', { $multiply: ['$_tax', 2] }] } } },
+    { $set: { _sales: { $cond: [{ $eq: ['$payload.order.roundToRupee', true] },
+      { $multiply: [100, { $floor: { $divide: [{ $add: ['$_sales', 50] }, 100] } }] }, '$_sales'] } } },
     { $set: { _total: { $add: ['$_sales', '$_tip'] } } },
   ];
 }

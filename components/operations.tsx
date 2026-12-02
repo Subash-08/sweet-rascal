@@ -343,15 +343,16 @@ export function StaffAccess({ data, update, notify }: { data: Database; update: 
 export function Settings({ business, update, notify, persist }: { business: Business; update: Update; notify: (message: string) => void; persist?: (business: Business) => Promise<Business> }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [gstRate, setGstRate] = useState(String(business.taxRate));
+  const [gstRate, setGstRate] = useState(String(business.taxRate * 2));
+  const gstComponent = Number(gstRate) / 2;
   return <><Title title="Settings" subtitle="Manage restaurant details, A4 printing and contact sync." />
     <form className="panel settings-panel" onSubmit={async event => {
       event.preventDefault();
       if (saving) return;
-      const form = new FormData(event.currentTarget), taxRate = Number(fieldValue(form, 'taxRate'));
+      const form = new FormData(event.currentTarget), taxRate = gstComponent;
       const name = fieldValue(form, 'name'), address = fieldValue(form, 'address');
       const staffDiscountLimit = parseMoney(fieldValue(form, 'staffDiscountLimit')) / 100;
-      if (!name || !address || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 50) { setError('Enter valid restaurant details and a tax rate from 0 to 50%.'); return; }
+      if (!name || !address || !gstRate.trim() || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 50) { setError('Enter valid restaurant details and a total GST rate from 0 to 100%.'); return; }
       if (!Number.isFinite(staffDiscountLimit) || staffDiscountLimit < 0 || staffDiscountLimit > 100) { setError('Enter a staff discount limit from 0 to 100%.'); return; }
       const gstin = fieldValue(form, 'gstin').toUpperCase();
       if (taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(gstin)) { setError('Enter a valid 15-character GSTIN.'); return; }
@@ -365,9 +366,9 @@ export function Settings({ business, update, notify, persist }: { business: Busi
     }}><fieldset className="settings-group"><legend>Restaurant and bill</legend><div className="form-grid">
       <Field label="Restaurant name"><input name="name" required defaultValue={business.name} /></Field><Field label="Phone"><input name="phone" type="tel" required defaultValue={business.phone} /></Field>
       <Field label="Address" wide><input name="address" required defaultValue={business.address} /></Field><Field label="GSTIN"><input name="gstin" required defaultValue={business.gstin} /></Field>
-      <Field label="CGST and SGST (% each)"><input name="taxRate" type="number" step="0.01" min={0} max={50} required value={gstRate} onChange={event => setGstRate(event.target.value)} /></Field>
-      <p className="hint wide" role="status">{gstRate && Number.isFinite(Number(gstRate)) ? 'Total GST: ' + Number((Number(gstRate) * 2).toFixed(2)) + '% (CGST + SGST).' : 'Enter the GST percentage for each component.'}</p>
-      <p className="hint wide"><strong>Saved total GST: {Number((business.taxRate * 2).toFixed(2))}%.</strong> Enter half of the total in the field above. GST is set when a new order or room food bill is first saved. Existing orders and issued bills keep their recorded rate.</p>
+      <Field label="Total GST (%)"><input name="totalGst" type="number" step="0.01" min={0} max={100} required value={gstRate} onChange={event => setGstRate(event.target.value)} /></Field>
+      <p className="hint wide" role="status">{gstRate && Number.isFinite(gstComponent) ? `CGST ${gstComponent}% + SGST ${gstComponent}%.` : 'Enter the combined GST percentage.'}</p>
+      <p className="hint wide"><strong>Saved total GST: {business.taxRate * 2}%.</strong> Enter 5 for 5% combined GST. Existing orders and issued bills keep their recorded rate.</p>
       <Field label="Bill footer" wide><input name="footer" defaultValue={business.footer} /></Field></div></fieldset>
       <fieldset className="settings-group"><legend>Discount approval</legend><Field label="Staff discount limit (%)"><input name="staffDiscountLimit" type="number" step="0.01" min={0} max={100} required defaultValue={business.staffDiscountLimit ?? defaultStaffDiscountLimit} /></Field><p className="hint">Above this percentage, the owner must approve the discount in Checkout.</p></fieldset>
       <fieldset className="settings-group"><legend>Automatic contact sync</legend><label className="check-field"><input name="contactSync" type="checkbox" defaultChecked={business.contactSync} /> Sync customers to Google when saved on this browser</label>

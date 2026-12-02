@@ -79,7 +79,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       const settings = await business(session);
       const sequence = await CounterModel.findByIdAndUpdate('room-' + serviceDay(), { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session }).lean();
       return { ...action.details, id: 'RF' + serviceDay().slice(2).replaceAll('-', '') + '-' + String(sequence!.value).padStart(3, '0'),
-        date: serviceDay(), taxRate: settings.taxRate, business: settings, meals: [], payments: [], events: [] };
+        date: serviceDay(), taxRate: settings.taxRate, roundToRupee: true, business: settings, meals: [], payments: [], events: [] };
     })();
     let label: string = action.type;
     let detail = account.room;
@@ -147,7 +147,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       removed = true; label = 'Room food bill cancelled'; detail = action.reason;
     } else if (action.type === 'issue') {
       const amounts = roomTotals(account);
-      if (!amounts.total || amounts.balance !== 0 || account.meals.some(item => item.status === 'Draft')) fail('Save or remove all drafts and settle the balance before issuing.');
+      if (!roomItems(account).length || amounts.balance !== 0 || account.meals.some(item => item.status === 'Draft')) fail('Save at least one meal, remove any drafts and settle the balance before issuing.');
       if (!action.confirmedServed && account.meals.some(item => item.status !== 'Food served')) fail('Confirm that the meals were served.');
       const settings = await business(session);
       if (process.env.MONGODB_DB?.trim() !== 'sweet_rascal_demo' && account.taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(settings.gstin)) {
@@ -185,7 +185,8 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       ? { ...previousOrder, revision, updatedAt: now, roomTables: held, events: [...(previousOrder.events ?? []), entry] }
       : { ...emptyVisit(user.role), id: account.id, kind: 'Room guest food', roomLabel: account.room, roomTables: held,
         date: account.date, time: account.meals[0]?.time ?? '', guest: account.guest, guestPhone: account.phone, guestId: account.guestId,
-        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, payments: account.payments, paymentReversals: account.paymentReversals, events: account.events,
+        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, roundToRupee: account.roundToRupee,
+        payments: account.payments, paymentReversals: account.paymentReversals, events: account.events,
         status, revision, updatedAt: now };
     await OrderModel.updateOne({ _id: account.id }, { $set: { room: clean(account), payload: clean(order), status, roomTables: held,
       table: '', occupied: held.length > 0, revision } }, { upsert: true, session });

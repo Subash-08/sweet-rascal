@@ -34,10 +34,8 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       .pdf-page .sr-invoice-field { padding: 3px 1px; }
       .pdf-page .sr-invoice-items :is(th, td) { padding: 4px 6px; font-size: inherit; }
       .pdf-page .sr-invoice-items tbody td { height: auto; }
-      .pdf-page .sr-invoice-settlement { gap: 10px; margin-top: 9px; }
-      .pdf-page .sr-invoice-footer { margin-top: 8px; }
       .pdf-page .sr-invoice-choices { padding: 4px 6px; gap: 4px 9px; }
-      .pdf-page .sr-invoice-mark strong { font-size: 22pt; }
+      .pdf-page .sr-invoice-reverse { margin: 0; border: 0; }
       .pdf-page .sr-invoice-print-ref { display: none; }
       .pdf-continuation { display: flex; justify-content: space-between; gap: 12px; padding: 0 0 10px; color: var(--sr-red); font-weight: 700; }
     `;
@@ -47,16 +45,17 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
     doc.body.append(measuring);
     await doc.fonts.ready;
     const fontEmbedCSS = await getFontEmbedCSS(measuring);
+    const closingHeight = measuring.querySelector('.sr-invoice-closing')?.getBoundingClientRect().height ?? 0;
     measuring.remove();
 
     const pages: HTMLElement[] = [];
     const height = 980;
     let page: HTMLElement;
     let table: HTMLTableElement | undefined;
-    function newPage() {
+    function newPage(continuation = true) {
       page = source.cloneNode(false) as HTMLElement;
       page.classList.add('pdf-page');
-      if (pages.length) {
+      if (pages.length && continuation) {
         const heading = doc!.createElement('div');
         heading.className = 'pdf-continuation';
         const brand = source.querySelector('.sr-invoice-mark')?.getAttribute('aria-label') ?? 'Sweet Rascal';
@@ -77,9 +76,9 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       pages.push(page);
       table = undefined;
     }
-    function fits() {
+    function fits(extraHeight = 0) {
       const last = page.lastElementChild;
-      return !last || last.getBoundingClientRect().bottom - page.getBoundingClientRect().top <= height;
+      return !last || last.getBoundingClientRect().bottom - page.getBoundingClientRect().top + extraHeight <= height;
     }
     function appendBlock(element: Element) {
       const clone = element.cloneNode(true);
@@ -92,7 +91,9 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       }
     }
     newPage();
+    const reverse = source.querySelector('.sr-invoice-reverse');
     for (const section of Array.from(source.children)) {
+      if (section === reverse) continue;
       if (section.tagName !== 'TABLE') { appendBlock(section); continue; }
       const original = section as HTMLTableElement;
       function newTable() {
@@ -112,7 +113,8 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
         if (rows[index + 1]?.classList.contains('sr-invoice-meal-subtotal')) batch.push(rows[++index]);
         const clones = batch.map(row => row.cloneNode(true));
         table!.tBodies[0].append(...clones);
-        if (!fits()) {
+        // Keep the last dish (and any meal subtotal) with the settlement when they fit together.
+        if (!fits(index === rows.length - 1 ? closingHeight : 0)) {
           clones.forEach(clone => clone.parentNode?.removeChild(clone));
           if (!table!.tBodies[0].rows.length) table!.remove();
           newPage();
@@ -128,12 +130,33 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
         if (batch.some(row => row.classList.contains('sr-invoice-meal-subtotal'))) mealHeading = undefined;
       }
     }
-    // Apply bottom alignment after pagination so the closing block cannot overlap dishes.
+    // Add ruled boxes only after pagination, using space already reserved above the closing block.
     const lastPage = pages.at(-1)!;
     const closing = lastPage.querySelector<HTMLElement>('.sr-invoice-closing');
     if (closing) {
-      const gap = height - (closing.getBoundingClientRect().bottom - lastPage.getBoundingClientRect().top);
-      closing.style.marginTop = Math.max(0, gap) + 'px';
+      const bottomSpace = height - (closing.getBoundingClientRect().bottom - lastPage.getBoundingClientRect().top);
+      const lastTable = lastPage.querySelector<HTMLTableElement>('.sr-invoice-items');
+      if (lastTable && bottomSpace >= 24) {
+        const blankRowCount = Math.floor(bottomSpace / 24);
+        const rowHeight = bottomSpace / blankRowCount;
+        const blanks = lastTable.createTBody();
+        blanks.className = 'sr-invoice-blank-rows';
+        blanks.setAttribute('aria-hidden', 'true');
+        for (let index = 0; index < blankRowCount; index++) {
+          const row = blanks.insertRow();
+          row.style.height = Math.floor((index + 1) * rowHeight) - Math.floor(index * rowHeight) + 'px';
+          for (let column = 0; column < 5; column++) row.insertCell();
+        }
+      }
+      if (!lastTable) {
+        closing.style.marginTop = Math.max(0, bottomSpace) + 'px';
+        closing.classList.add('sr-invoice-closing-detached');
+      }
+    }
+    if (reverse) {
+      newPage(false);
+      page!.append(reverse.cloneNode(true));
+      if (!fits()) throw new Error('The reverse side does not fit on one A4 page.');
     }
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
     pdf.setProperties({ title: 'Sweet Rascal bill ' + billId });
@@ -141,12 +164,6 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       if (index) pdf.addPage('a4', 'portrait');
       const canvas = await toCanvas(paper, { pixelRatio: 3, backgroundColor: '#ffffff', fontEmbedCSS, width: 710, height });
       pdf.addImage(canvas, 'PNG', 11, 10, 188, height * 188 / 710);
-      pdf.setDrawColor(150);
-      pdf.line(11, 281, 199, 281);
-      pdf.setFontSize(8);
-      pdf.setTextColor(55);
-      pdf.text('Sweet Rascal | Bill ' + billId, 11, 286);
-      pdf.text('Page ' + (index + 1) + ' of ' + pages.length, 199, 286, { align: 'right' });
       canvas.width = 0;
       canvas.height = 0;
     }

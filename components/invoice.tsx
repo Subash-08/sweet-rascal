@@ -1,8 +1,8 @@
 'use client';
 
 import { useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Coffee, Download, ExternalLink, MessageCircle, Pencil, Printer } from 'lucide-react';
-import { type Bill, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals } from '../lib/demo';
+import { ArrowLeft, Download, ExternalLink, MessageCircle, Pencil, Printer } from 'lucide-react';
+import { methods, type Bill, type Payment, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals, visitTotals } from '../lib/demo';
 import { Dialog, Title } from './ui';
 import { HeartMark } from './heart-mark';
 import { BillCorrectionDialog, type BillCorrection } from './bill-correction';
@@ -29,9 +29,11 @@ export type BillPreviewProps = {
   onCorrect?: (input: BillCorrection) => Promise<void>;
 };
 
-const money = (amount: number) => rupees(amount, true);
+const money = (amount: number) => rupees(amount);
 const relationshipOptions = ['Solo', 'Family', 'Friends', 'Girl Friend / ’s', 'Companion'];
 const ratingOptions = ['Super friendly', 'Friendly', 'Unfriendly', 'Reserved', 'Arrogant', 'Pain in the neck'];
+const paperAddress = ['# 5, Lover’s Lane, Yercaud - 636 601', 'Shevaroyan Hills, Madras Presidency'];
+const defaultAddress = /^#?\s*5,?\s+lover['’]s lane,\s*yercaud,\s*tamil nadu\s+636\s*601\.?$/i;
 
 function formatDate(date: string) {
   return date ? shortDate(date) + ' ' + date.slice(0, 4) : '';
@@ -49,40 +51,74 @@ function RuledField({ label, children }: { label: string; children?: ReactNode }
   return <div className="sr-invoice-field"><dt>{label}</dt><dd>{children || '—'}</dd></div>;
 }
 
-function Tick({ label, checked }: { label: string; checked: boolean }) {
-  return <li className="sr-invoice-tick"><span>{label}</span><span className="sr-invoice-box" aria-label={checked ? 'Selected' : 'Unselected'}>{checked ? '✓' : ''}</span></li>;
+function Tick({ label, checked, extraBox }: { label: ReactNode; checked: boolean; extraBox?: boolean }) {
+  return <li className="sr-invoice-tick"><span>{label}</span><span className="sr-invoice-box" aria-label={checked ? 'Selected' : 'Unselected'}>{checked ? '✓' : ''}</span>{extraBox && <span className="sr-invoice-box" aria-hidden="true" />}</li>;
 }
 
-function Choices({ options, value, label }: { options: string[]; value?: string; label: string }) {
+function PaymentTicks({ label, payments }: { label: string; payments: Payment[] }) {
+  return <ul className="sr-invoice-payment-methods" aria-label={label}>
+    {methods.map(method => <Tick key={method} label={method} checked={payments.some(payment => payment.method === method && payment.amount > 0)} />)}
+  </ul>;
+}
+
+function Choices({ options, value, label, relationship }: { options: string[]; value?: string; label: string; relationship?: boolean }) {
   const selected = value?.trim();
   const normalized = selected?.toLowerCase();
   const labels = selected && !options.some(option => option.toLowerCase() === normalized) ? [...options, selected] : options;
-  return <ul className="sr-invoice-choices" aria-label={label}>{labels.map(option => <Tick key={option} label={option} checked={option.toLowerCase() === normalized} />)}</ul>;
+  return <ul className="sr-invoice-choices" aria-label={label}>
+    {labels.map(option => <Tick key={option} label={option} checked={option.toLowerCase() === normalized} extraBox={relationship && option === 'Girl Friend / ’s'} />)}
+    {relationship && <li className="sr-invoice-box sr-invoice-end-box" aria-hidden="true" />}
+  </ul>;
+}
+
+function InvoiceReverse() {
+  return <section className="sr-invoice-reverse" aria-label="Reverse side of invoice">
+    <p><strong>Respected guest,</strong></p>
+    <div className="sr-invoice-letter">
+      <p>If you have any dissatisfaction with regards to our ambience, comfort, food or services please feel free to either call me at 94437 00000 or e-mail me at <a href="mailto:vishukaliappa@gmail.com">vishukaliappa@gmail.com</a>.</p>
+      <p>You can be rest assured that it will be taken in the right spirit and I will personally do the needful at the earliest because we fully attribute our growth to this extent based only on the guidance of fine people as yourself.</p>
+      <p>You should express your grievance directly to us and have me attend to it personally as opposed to publicly berating us on the internet and dampening our spirits.</p>
+      <p>I further humbly request you to spend a few minutes of your precious time for my sake and write a small review of &quot;Sweet Rascal&quot; on <a href="https://www.google.com">www.google.com</a>. Please attach photographs if you have any.</p>
+      <p>Nothing gives me (an absolute teetotaller) a bigger high, than seeing a 5 star rating followed by a lovely review. Your review would make me remember you forever; not that I wouldn&apos;t otherwise!</p>
+    </div>
+    <p className="sr-invoice-signoff"><strong>With warm regards,</strong></p>
+    <p className="sr-invoice-signoff">Com.Dr.Vishu Kaliapa<br />+91 94437 00000</p>
+  </section>;
 }
 
 function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: boolean }) {
   const { business, order } = bill;
   const tableName = bill.tableName ?? table;
-  const { subtotal, saving, tax, total } = totals(order.items, bill.taxRate, order.discount);
+  const { subtotal, saving, tax, total } = visitTotals(order, bill.taxRate);
   const advance = order.advance?.amount ?? 0;
   const tip = order.tip ?? 0;
   const payable = total + tip;
-  const paid = sumPayments(bill.payments) - (bill.returnedAtCorrection ?? 0);
+  const checkoutPaid = sumPayments(bill.payments);
+  const returned = bill.returnedAtCorrection ?? 0;
+  const paid = checkoutPaid - returned;
   const due = Math.max(0, payable - advance - paid);
-  const received = [...(order.advance ? [order.advance] : []), ...bill.payments].reduce((groups, payment) => {
-    groups.set(payment.method, (groups.get(payment.method) ?? 0) + payment.amount);
-    return groups;
-  }, new Map<string, number>());
   const mealOptions = order.session && !sessions.includes(order.session) ? [...sessions, order.session] : sessions;
-  const amountRows = [
-    ['Subtotal', subtotal],
-    ...(saving ? [['Discount', -saving]] as const : []),
-    [`CGST ${bill.taxRate}%`, tax],
-    [`SGST ${bill.taxRate}%`, tax],
-    ['Grand total', payable],
-    [bill.returnedAtCorrection ? 'Net amount paid' : 'Amount paid', paid + advance],
-    ...(due ? [['Amount due', due]] as const : []),
-  ] as const;
+  const amountRows: { label: string; amount: number; paymentMethods?: ReactNode; emphasis?: boolean }[] = [
+    { label: 'Total', amount: subtotal },
+    ...(saving ? [{ label: 'Discount', amount: -saving }] : []),
+    { label: `CGST ${bill.taxRate}%`, amount: tax },
+    { label: `SGST ${bill.taxRate}%`, amount: tax },
+    { label: 'Grand total', amount: payable, emphasis: true },
+  ];
+  if (order.advance && advance > 0) amountRows.push({
+    label: 'Advance', amount: advance, paymentMethods: <PaymentTicks label="Advance payment methods" payments={[order.advance]} />,
+  });
+  amountRows.push({
+    label: advance ? 'Balance paid' : 'Amount paid', amount: checkoutPaid,
+    paymentMethods: <PaymentTicks label="Checkout payment methods" payments={bill.payments} />,
+  });
+  if (returned) amountRows.push(
+    { label: 'Returned to customer', amount: -returned },
+    { label: 'Net amount paid', amount: paid + advance },
+  );
+  if (due) amountRows.push({ label: 'Balance due', amount: due, emphasis: true });
+  const usedRows = Math.max(1, order.items.length) + (bill.roomFood?.groups.length ?? 0) * 2;
+  const blankRows = Math.max(0, 12 - usedRows);
   let dishNumber = 0;
   const dishRow = (item: Bill['order']['items'][number], key: string) => <tr key={key}>
     <td>{++dishNumber}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td data-label="Qty">{item.quantity}</td>
@@ -93,28 +129,20 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
     <article className="sr-invoice-sheet" data-ink={mono ? 'mono' : 'colour'} aria-label={`Invoice ${bill.id}`}>
       <header className="sr-invoice-head">
         <div className="sr-invoice-stamp">
-          <span><b>GSTIN</b> {business.gstin}</span>
-          <span className="sr-invoice-number">Bill no.<b>{bill.id}</b></span>
+          <strong>GSTIN: {business.gstin}</strong>
+          <span className="sr-invoice-number">Itemized bill no. <b>{bill.id}</b></span>
           {bill.roomFood && <span className="sr-invoice-version">Room guest food bill</span>}
-          {!!bill.correctionVersion && <span className="sr-invoice-version">Corrected copy · Version {bill.correctionVersion}</span>}
           <ul aria-label="Guest record">
-            <Tick label="Blacklist" checked={order.blacklist === true} />
+            <Tick label={<strong className="sr-invoice-blacklist">Blacklist</strong>} checked={order.blacklist === true} />
             <Tick label="No need to blacklist" checked={order.blacklist === false} />
           </ul>
         </div>
         <div className="sr-invoice-brand">
+          <p className="sr-invoice-brand-top">bon appétit!</p>
           <Mark name={business.name} />
-          <p className="sr-invoice-script">Love in every bite…</p>
-          <address>{business.address}</address>
+          <address>{defaultAddress.test(business.address.trim()) ? <>{paperAddress[0]}<br />{paperAddress[1]}</> : business.address}</address>
         </div>
-        <div className="sr-invoice-greeting">
-          <span>{business.phone}</span>
-          <Coffee size={31} strokeWidth={1.6} aria-hidden="true" />
-          <span className="sr-invoice-script">bon appétit!</span>
-        </div>
-        <svg className="sr-invoice-flourish" viewBox="0 0 600 16" preserveAspectRatio="none" aria-hidden="true">
-          <path fill="currentColor" d="M0 3c98 0 106 12 209 12h154C472 15 482 1 600 1v5C483 6 473 16 363 16H209C107 16 94 8 0 8Z" />
-        </svg>
+        <div className="sr-invoice-business-phone">{business.phone}</div>
       </header>
 
       <div className="sr-invoice-visit">
@@ -159,32 +187,34 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
           ]) : order.items.map((item, index) => dishRow(item, `${item.id}-${index}`))}
           {order.items.length === 0 && <tr><td colSpan={5}>No dishes recorded</td></tr>}
         </tbody>
+        {blankRows > 0 && <tbody className="sr-invoice-blank-rows" aria-hidden="true">
+          {Array.from({ length: blankRows }, (_, index) => <tr key={index}><td /><td /><td /><td /><td /></tr>)}
+        </tbody>}
       </table>
 
       <section className="sr-invoice-closing">
-      <div className="sr-invoice-settlement">
-        <div className="sr-invoice-welcome">
-          <p className="sr-invoice-script">{business.footer}</p>
-          <p>Com. Dr. Vishoo Kaliapa · Signature Chef &amp; Recipe Creator</p>
-          <ul aria-label="Recorded payments">
-            {Array.from(received, ([method, amount]) => <li key={method}><span>{method} received</span><span>{money(amount)}</span></li>)}
-            {!!bill.returnedAtCorrection && <li className="sr-invoice-returned"><span>Returned to customer</span><span>−{money(bill.returnedAtCorrection)}</span></li>}
-          </ul>
-          <strong className="sr-invoice-status">{bill.voided ? 'Voided' : due === 0 ? 'Paid' : 'Payment pending'}</strong>
+        <div className="sr-invoice-settlement">
+          <div className="sr-invoice-welcome">
+            {(bill.voided || due > 0) && <strong className="sr-invoice-status">{bill.voided ? 'Voided' : 'Payment pending'}</strong>}
+            <p className="sr-invoice-script">{business.footer}</p>
+            <p>Com. Dr. Vishoo Kaliapa · Signature Chef &amp; Recipe Creator</p>
+          </div>
+          <div className="sr-invoice-totals">
+            {amountRows.map(({ label, amount, paymentMethods, emphasis }) => (
+              <div key={label} className="sr-invoice-total-row">
+                <div className="sr-invoice-payment-cell">{paymentMethods}</div>
+                <dl data-emphasis={emphasis ? 'true' : undefined}><dt>{label}</dt><dd>{money(amount)}</dd></dl>
+              </div>
+            ))}
+          </div>
         </div>
-        <dl className="sr-invoice-totals">
-          {amountRows.map(([label, amount]) => (
-            <div key={label} data-emphasis={label === 'Grand total' || label === 'Amount due' ? 'true' : undefined}>
-              <dt>{label}</dt><dd>{money(amount)}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-      <footer className="sr-invoice-footer">
-        <Choices label="Party relationship" options={relationshipOptions} value={order.relationship} />
-        <Choices label="Guest rating" options={ratingOptions} value={order.rating} />
-      </footer>
+        <footer className="sr-invoice-footer">
+          <Choices label="Party relationship" options={relationshipOptions} value={order.relationship} relationship />
+          <Choices label="Guest rating" options={ratingOptions} value={order.rating} />
+        </footer>
+        <p className="sr-invoice-turn-over">Please turn over</p>
       </section>
+      <InvoiceReverse />
     </article>
   );
 }

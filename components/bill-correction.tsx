@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { type Bill, type Line, type Method, discountAmount, methods, payable, parseMoney, rupees, sumPayments, totals } from '../lib/demo';
+import { type Bill, type Line, type Method, discountAmount, methods, payable, parseMoney, rupees, sumPayments, visitTotals } from '../lib/demo';
 import { Dialog, Field } from './ui';
 
 export type BillCorrection = { id: string; billId: string; version: number; alreadyReturned: number; guest: string; guestPhone: string;
@@ -34,7 +34,7 @@ export function BillCorrectionDialog({ bill, returned, close, save }: {
   const valid = dishesValid && adjustmentValid;
   const order = { ...bill.order, items, discount: adjustment && adjustmentValid
     ? { ...adjustment, subtotal, pending: false, reason: reason.trim() } : undefined };
-  const corrected = valid ? totals(items, bill.taxRate, order.discount) : undefined;
+  const corrected = valid ? visitTotals(order, bill.taxRate) : undefined;
   const target = valid ? payable(order, bill.taxRate) : NaN;
   const netPaid = (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments) - returned;
   const difference = target === payable(bill.order, bill.taxRate) ? 0 : target - netPaid;
@@ -77,7 +77,7 @@ export function BillCorrectionDialog({ bill, returned, close, save }: {
         </div>
         <dl className="totals"><div><dt>Net paid so far</dt><dd>{rupees(netPaid, true)}</dd></div>
           {adjusting && corrected && <><div><dt>Dish subtotal</dt><dd>{rupees(corrected.subtotal, true)}</dd></div><div><dt>Reduction{adjustment?.kind === 'percent' ? ` (${adjustment.value}%)` : ''}</dt><dd>−{rupees(corrected.saving, true)}</dd></div><div><dt>CGST ({bill.taxRate}%)</dt><dd>{rupees(corrected.tax, true)}</dd></div><div><dt>SGST ({bill.taxRate}%)</dt><dd>{rupees(corrected.tax, true)}</dd></div></>}
-          <div className="total-line"><dt>Corrected total</dt><dd>{valid ? rupees(target, true) : dishesValid ? 'Check adjustment' : 'Check dishes'}</dd></div></dl>
+          <div className="total-line"><dt>Corrected total</dt><dd>{valid ? rupees(target) : dishesValid ? 'Check adjustment' : 'Check dishes'}</dd></div></dl>
         {valid && difference !== 0 && <><p><strong>{difference < 0 ? 'Return to customer ' : 'Collect extra payment '}{rupees(Math.abs(difference), true)}</strong></p>
           <Field label={difference < 0 ? 'Refund method' : 'Extra payment method'}><select value={method} onChange={event => { setConfirmed(false); setMethod(event.target.value as Method); }}>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>
           <label className="check-field"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{difference < 0 ? 'I have returned this amount to the customer' : 'I have collected this extra amount'}</label></>}

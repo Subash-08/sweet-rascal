@@ -10,7 +10,7 @@ import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Cred
 import { HeartMark } from './heart-mark';
 import { BedDouble } from 'lucide-react';
 import { CustomerSearch } from './customer-search';
-import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, defaultStaffDiscountLimit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals } from '../lib/demo';
+import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, defaultStaffDiscountLimit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
 import { Brand, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { Checkout, OrderEditor } from './billing';
 import { BillPreview } from './invoice';
@@ -326,7 +326,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function startOrder(table = '', kind: Visit['kind'] = 'Dine-in', phone = false) {
     if (!table && kind === 'Dine-in' && !phone) { setStartOptions(true); return; }
     newOrderId.current = crypto.randomUUID();
-    const order = { ...emptyVisit(role, table), taxRate: database.business.taxRate, kind, date: serviceDay(), time: localTime(), status: 'Draft' as const, staffId: currentActor?.id,
+    const order = { ...emptyVisit(role, table), taxRate: database.business.taxRate, roundToRupee: true, kind, date: serviceDay(), time: localTime(), status: 'Draft' as const, staffId: currentActor?.id,
       source: phone ? 'Phone pre-order' as const : 'Walk-in' as const,
       covers: kind === 'Parcel' ? 0 : Math.min(2, database.tables.find(item => item.id === table)?.seats ?? 2),
       seatedAt: table && !phone ? localTime() : '' };
@@ -773,7 +773,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       const remaining = refundableBalance(original, refundTotal(refunds, original.id));
       if (!Number.isSafeInteger(input.amount) || input.amount <= 0 || input.amount > remaining || !input.reason.trim()) return 'Check the refund amount and reason.';
       if (input.cancelled && input.amount !== remaining) return 'Refund the remaining amount before cancelling the bill.';
-      const originalTotals = totals(original.order.items, original.taxRate, original.order.discount);
+      const originalTotals = visitTotals(original.order, original.taxRate);
       const salesRemaining = Math.max(0, originalTotals.total - previous.reduce((sum, refund) => sum + refund.salesAmount, 0));
       const taxRemaining = Math.max(0, originalTotals.tax * 2 - previous.reduce((sum, refund) => sum + refund.taxAmount, 0));
       const salesAmount = Math.min(input.amount, salesRemaining);

@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, Check, CreditCard, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
 import { hasPendingPayment } from '../lib/payment-retry';
-import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, totals } from '../lib/demo';
+import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
 import { Badge, Dialog, Empty, Field, SearchInput, Title } from './ui';
@@ -11,17 +11,17 @@ import { CustomerSearch } from './customer-search';
 
 export function Totals({ order, taxRate, paid }: { order: Visit; taxRate: number; paid?: number }) {
   taxRate = order.taxRate ?? taxRate;
-  const { subtotal, saving, tax, total } = totals(order.items, taxRate, order.discount);
+  const { subtotal, saving, tax, total } = visitTotals(order, taxRate);
   const advance = order.advance?.amount ?? 0;
   return <dl className="totals">
     <div><dt>Subtotal</dt><dd>{rupees(subtotal, true)}</dd></div>
     {saving > 0 && <div><dt>Discount</dt><dd>−{rupees(saving, true)}</dd></div>}
     <div><dt>CGST ({taxRate}%)</dt><dd>{rupees(tax, true)}</dd></div>
     <div><dt>SGST ({taxRate}%)</dt><dd>{rupees(tax, true)}</dd></div>
-    <div className="total-line"><dt>Grand total</dt><dd>{rupees(total + (order.tip ?? 0), true)}</dd></div>
+    <div className="total-line"><dt>Grand total</dt><dd>{rupees(total + (order.tip ?? 0))}</dd></div>
     {advance > 0 && <div><dt>Advance · {order.advance?.method}</dt><dd>{rupees(advance, true)}</dd></div>}
     {paid !== undefined && <div><dt>Payments at checkout</dt><dd>{rupees(paid, true)}</dd></div>}
-    {(advance > 0 || paid !== undefined) && <div className="total-line"><dt>Balance due</dt><dd>{rupees(Math.max(0, total + (order.tip ?? 0) - advance - (paid ?? 0)), true)}</dd></div>}
+    {(advance > 0 || paid !== undefined) && <div className="total-line"><dt>Balance due</dt><dd>{rupees(Math.max(0, total + (order.tip ?? 0) - advance - (paid ?? 0)))}</dd></div>}
   </dl>;
 }
 
@@ -90,7 +90,7 @@ export function OrderEditor({
     advance: order.advance,
   };
   const paid = sumPayments(order.payments ?? []);
-  const total = totals(order.items, order.taxRate ?? data.business.taxRate, order.discount).total + (order.tip ?? 0);
+  const total = visitTotals(order, data.business.taxRate).total + (order.tip ?? 0);
   const due = total - (preview.advance?.amount ?? 0) - paid;
   const paymentStatus = due < 0 ? 'Overpaid' : due === 0 && itemCount ? 'Paid' : preview.advance || paid ? 'Part paid' : 'Unpaid';
 
@@ -543,7 +543,7 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
     finally { pending.current = false; setSaving(false); }
   }
   const paid = sumPayments(payments);
-  const { subtotal, total: billTotal } = totals(order.items, order.taxRate ?? taxRate, order.discount);
+  const { subtotal, total: billTotal } = visitTotals(order, taxRate);
   const staleDiscount = Boolean(order.discount && order.discount.subtotal !== subtotal);
   const discountBlocked = Boolean(order.discount?.pending || staleDiscount);
   const remaining = billTotal + (order.tip ?? 0) - (order.advance?.amount ?? 0) - paid;
