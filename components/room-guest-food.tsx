@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, Trash2, Users, Utensils } from 'lucide-react';
-import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, methods, parseMoney, rupees, serviceDay, sessions, shortDate, totals } from '../lib/demo';
+import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, methods, parseMoney, rupees, serviceDay, sessions, shortDate, sumPayments, totals } from '../lib/demo';
 import { type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomEvent, roomInvoice, roomItems, roomSampleMenu, roomSession, roomTime, roomTotals } from '../lib/room-food-preview';
-import { seedRoomFood } from '../lib/room-food-preview';
+import { readRoomFoodPreview, roomFoodPreviewKey, seedRoomFood } from '../lib/room-food-preview';
+import { parseIndianPhone } from '../lib/indian-phone';
 import { Badge, DataTable, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { GuestEditor } from './operations';
 import { BillPreview } from './invoice';
 import { CustomerSearch } from './customer-search';
+import { WorkspaceSkeleton } from './workspace-skeleton';
 import { hasPendingPayment, submitPayment } from '../lib/payment-retry';
 import { workspaceRequest } from '../lib/workspace-client';
 import type { RoomAction } from '../lib/server/room-food';
@@ -35,7 +37,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
   const [mealEditor, setMealEditor] = useState<{ accountId: string; meal?: RoomMeal }>();
   const [payment, setPayment] = useState<{ id: string; settle: boolean }>();
   const [confirm, setConfirm] = useState<{ title: string; detail: string; run: (reason: string) => string | void | Promise<string | void> }>();
-  const storageKey = 'sweet-rascal-room-food-ui-v1-' + storageScope;
+  const storageKey = roomFoodPreviewKey(storageScope);
   const [loadError, setLoadError] = useState('');
   const [retry, setRetry] = useState(0);
   const pending = useRef(false);
@@ -43,9 +45,10 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
   const attempts = useRef(new Map<string, string>());
   useEffect(() => {
     if (connected) {
-      let stopped = false;
+      let stopped = false, reading = false;
       async function read() {
-        if (pending.current || document.hidden || document.querySelector('dialog[open]')) return;
+        if (reading || pending.current || document.hidden || document.querySelector('dialog[open]')) return;
+        reading = true;
         try {
           const version = mutation.current;
           const result = await workspaceRequest('room-food');
@@ -55,21 +58,20 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
             current.current = next; setPreview(next); setReady(true); setLoadError('');
           }
         } catch (error) { if (!stopped) setLoadError(error instanceof Error ? error.message : 'Could not load food bills.'); }
+        finally { reading = false; }
       }
       void read();
       const timer = setInterval(read, 10000);
       return () => { stopped = true; clearInterval(timer); };
     }
     try {
-      const text = localStorage.getItem(storageKey);
-      if (text) {
-        const data = JSON.parse(text) as RoomFoodPreview;
-        if (data.version !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.customers) || data.accounts.some(account => !Array.isArray(account.meals) || !Array.isArray(account.payments))) throw new Error();
+      const data = readRoomFoodPreview(storageScope);
+      if (data) {
         current.current = data; setPreview(data);
       }
     } catch { setMessage('Saved preview could not be opened. Sample data has been loaded.'); }
     setReady(true);
-  }, [storageKey, connected, focusId, retry]);
+  }, [storageScope, connected, focusId, retry]);
   useEffect(() => {
     if (!ready || connected) return;
     try { localStorage.setItem(storageKey, JSON.stringify(preview)); }
@@ -137,6 +139,12 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
     const blob = new Blob(['\uFEFF' + [['Preview bill', 'Date', 'Room', 'Guest', 'Total including GST'], ...rows].map(row => row.map(quote).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = 'Room-food-PREVIEW-sales.csv'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  if (connected && !ready) return <>
+    <Title title="Room guest food" subtitle="Manage meals and food bills for room guests." />
+    {loadError ? <div className="panel"><p className="error" role="alert">{loadError}</p>
+      <button type="button" className="btn secondary" onClick={() => { setLoadError(''); setRetry(value => value + 1); }}>Try again</button>
+    </div> : <WorkspaceSkeleton label="Loading room food bills…" layout="cards" />}
+  </>;
   return <div className={'rf-workspace' + (active && !active.bill && !invoiceAccount ? ' rf-detail-open' : '')}>
     {!connected && <div className="rf-preview-notice"><BedDouble size={20} /><div><strong>Room guest food · UI preview</strong><p>Sample data stays in this browser. This preview does not create real bills, payments or Google contacts.</p></div><button className="text-button" onClick={() => setConfirm({ title: 'Reset preview?', detail: 'This removes only the room-food sample changes in this browser.', run: () => { change(seedRoomFood(business)); setInvoice(undefined); setSelected(undefined); setMessage('Preview reset.'); } })}><RotateCcw size={15} />Reset</button></div>}
     {loadError && <p className="error" role="alert">{loadError} <button className="text-button" onClick={() => setRetry(value => value + 1)}>Retry</button></p>}
@@ -146,9 +154,9 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       <BillPreview key={invoiceAccount.bill.id} bill={invoiceAccount.bill} table="" close={() => { setInvoice(undefined); setSelected(invoiceAccount.id); }} backLabel="Room food bill" canVoid={false} onVoid={() => {}} />
     </> : active ? <>
       <Title title={'Room ' + active.room} subtitle={active.guest + ' · ' + active.guests + ' guests · ' + active.id} action={<><button className="btn secondary" onClick={() => setSelected(undefined)}><ArrowLeft size={16} />All food bills</button>{!active.bill && <button className="btn secondary" onClick={() => setNewBill({ account: active })}><Edit3 size={16} />Guest / room</button>}</>} />
-      {active.bill && <div className="rf-issued-banner"><Check size={20} /><div><strong>Bill issued · {active.bill.id}</strong><p>New meals go on a new food bill. This issued copy stays unchanged.</p></div><button className="btn primary" onClick={() => setNewBill({ repeat: active })}><Plus size={16} />New food bill</button></div>}
+      {active.bill && <div className="rf-issued-banner"><Check size={20} /><div><strong>Bill issued · {active.bill.id}</strong><p>Open the invoice for the current bill and any corrections. New meals go on a new food bill.</p></div><button className="btn primary" onClick={() => setNewBill({ repeat: active })}><Plus size={16} />New food bill</button></div>}
       <div className="rf-account-layout"><div>
-        <div className="section-head"><h2>Meals</h2>{!active.bill && <button className="btn primary" onClick={() => setMealEditor({ accountId: active.id })}><Plus size={16} />Add meal</button>}</div>
+        <div className="section-head"><h2>{active.bill ? 'Meal orders' : 'Meals'}</h2>{!active.bill && <button className="btn primary" onClick={() => setMealEditor({ accountId: active.id })}><Plus size={16} />Add meal</button>}</div>
         {!active.meals.length && <Empty title="No meals yet" detail="Add breakfast, lunch, dinner or another meal to start this food bill." />}
         {active.meals.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map(meal => <section className="rf-meal" key={meal.id}>
           <div className="rf-meal-heading"><div className="rf-meal-symbol">{meal.session === 'Breakfast' ? <Coffee size={21} /> : <Utensils size={21} />}</div><div><h3>{meal.session}</h3><p>{shortDate(meal.date)} · {meal.time}{meal.table ? ' · ' + (tables.find(table => table.id === meal.table)?.name ?? meal.table) : ''}</p></div><Badge tone={meal.status === 'Draft' ? 'amber' : meal.status === 'Food served' ? 'green' : 'blue'}>{meal.status}</Badge></div>
@@ -161,14 +169,18 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
             updateAccount(active.id, () => next, 'Meal removed', meal.session + ' · ' + reason);
           } })}><Trash2 size={16} /></button></div>}</div>
         </section>)}
-        <section className="panel rf-payment-history"><h2>Payments</h2>
+        {active.bill ? <section className="panel rf-payment-history"><h2>Payments</h2>
+          {active.paymentReversals?.map(row => <div className="rf-ledger-row" key={row.id}><span>Payment reversed · {row.payment.method}<small>{row.reason}</small></span><b>−{money(row.payment.amount)}</b></div>)}
+          {active.bill.payments.map((row, index) => <div className="rf-ledger-row" key={index}><span>{row.method}<small>{shortDate(row.date)}</small></span><b>{money(row.amount)}</b></div>)}
+          <p className="hint">Open the invoice to see any refunds and the net paid amount.</p>
+        </section> : <section className="panel rf-payment-history"><h2>Payments</h2>
           {connected && hasPendingPayment(active.id) && !active.bill && <button className="btn secondary" onClick={() => void run(undefined, active)}>Check or retry payment</button>}
           {active.paymentReversals?.map(row => <div className="rf-ledger-row" key={row.id}><span>Payment reversed · {row.payment.method}<small>{row.reason}</small></span><b>−{money(row.payment.amount)}</b></div>)}{active.payments.length ? active.payments.map((row, index) => <div className="rf-ledger-row" key={row.id}><span>{row.method}<small>{shortDate(row.date)} · {new Date(row.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}</small></span><b>{money(row.amount)}</b>{connected && role === 'Owner' && !active.bill && <button className="text-button" onClick={() => setConfirm({
           title: 'Reverse payment?', detail: 'Return the money if collected. The original payment stays in Payments and the balance is restored.',
           run: async reason => { await submit({ type: 'reverse-payment', index, reason }, active); },
-        })}>Reverse</button>}</div>) : <p className="hint">No payment recorded. You can record a partial payment after saving a meal.</p>}</section>
+        })}>Reverse</button>}</div>) : <p className="hint">No payment recorded. You can record a partial payment after saving a meal.</p>}</section>}
         <details className="panel rf-activity"><summary>Food bill activity</summary>{active.events.length ? active.events.slice().reverse().map(event => <p key={event.id}><strong>{event.action}</strong><small>{new Date(event.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} · {event.actor}{event.detail ? ' · ' + event.detail : ''}</small></p>) : <p className="hint">New actions will appear here.</p>}</details>
-      </div><aside className="rf-summary panel"><h2>Food bill summary</h2><p>Room {active.room} · {active.guest}</p><dl className="totals"><div><dt>Food subtotal</dt><dd>{money(roomTotals(active).subtotal)}</dd></div><div><dt>CGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div><dt>SGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div className="total-line"><dt>Grand total</dt><dd>{money(roomTotals(active).total)}</dd></div><div><dt>Payments received</dt><dd>{money(roomTotals(active).paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(roomTotals(active).balance)}</dd></div></dl>
+      </div><aside className="rf-summary panel"><h2>Food bill summary</h2><p>Room {active.room} · {active.guest}</p><dl className="totals"><div><dt>Food subtotal</dt><dd>{money(roomTotals(active).subtotal)}</dd></div>{roomTotals(active).saving > 0 && <div><dt>Price adjustment</dt><dd>−{money(roomTotals(active).saving)}</dd></div>}<div><dt>CGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div><dt>SGST ({active.taxRate}%)</dt><dd>{money(roomTotals(active).tax)}</dd></div><div className="total-line"><dt>Grand total</dt><dd>{money(roomTotals(active).total)}</dd></div><div><dt>Payments received</dt><dd>{money(active.bill ? sumPayments(active.bill.payments) : roomTotals(active).paid)}</dd></div>{!active.bill && <div className="total-line"><dt>Balance</dt><dd>{money(roomTotals(active).balance)}</dd></div>}</dl>
         {active.meals.some(meal => meal.status === 'Draft') && <p className="rf-warning">Draft meals are not charged. Save or remove them before issuing the bill.</p>}
         {active.bill ? <button className="btn primary" onClick={() => showInvoice(active)}><ReceiptText size={17} />Open invoice</button> : <>
           <button className="btn primary" disabled={!roomItems(active).length} onClick={() => setPayment({ id: active.id, settle: true })}><ReceiptText size={17} />Settle food bill</button>
@@ -215,7 +227,7 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       setNewBill(undefined); setMessage(previous ? 'Guest details updated.' : 'Food bill opened. Add the first meal.');
     }} />}
     {customerEditor && <GuestEditor preview={!connected} guests={preview.customers} role={role} sync={false} close={() => setCustomerEditor(false)} save={async guest => { if (connected) { await saveCustomer(guest); setCustomerEditor(false); setMessage('Customer saved. Select the customer by name.'); return; } change({ ...current.current, customers: [...current.current.customers, { ...guest, sync: 'No phone' }] }); setCustomerEditor(false); setMessage('Customer saved in the preview only. Select the customer by name.'); }} />}
-    {mealEditor && <RoomMealEditor menu={menu} tables={tables} occupiedTables={[...occupied, ...preview.accounts.flatMap(account => account.meals.filter(meal => meal.table && !meal.tableReleased && meal.status !== 'Draft' && meal.id !== mealEditor.meal?.id).map(meal => meal.table))].filter(id => id !== mealEditor.meal?.table)} initial={mealEditor.meal} close={() => setMealEditor(undefined)} save={async (meal, payNow) => {
+    {mealEditor && <RoomMealEditor menu={menu} tables={tables} guests={preview.accounts.find(account => account.id === mealEditor.accountId)?.guests ?? 1} occupiedTables={[...occupied, ...preview.accounts.flatMap(account => account.meals.filter(meal => meal.table && !meal.tableReleased && meal.status !== 'Draft' && meal.id !== mealEditor.meal?.id).map(meal => meal.table))]} initial={mealEditor.meal} close={() => setMealEditor(undefined)} save={async (meal, payNow) => {
       const account = current.current.accounts.find(row => row.id === mealEditor.accountId);
       if (!account || account.bill) return 'This food bill has already been issued. Start a new bill.';
       if (connected) { await submit({ type: 'meal', meal }, account); setMealEditor(undefined); if (payNow) setPayment({ id: account.id, settle: true }); return; }
@@ -253,7 +265,7 @@ function RoomGuestForm({ connected, initial, editing, customers, save, close, ad
     const room = String(form.get('room') ?? '').trim(), guests = Number(form.get('guests'));
     if (!room || !guest.trim()) return 'Enter the room and guest name.';
     if (!Number.isInteger(guests) || guests < 1 || guests > 99) return 'Enter 1 to 99 guests.';
-    if (phone && !/^\+?[\d ()-]{10,24}$/.test(phone)) return 'Check the phone number or leave it empty.';
+    if (parseIndianPhone(phone) === undefined) return 'Enter a valid Indian mobile number or leave it empty.';
     return save({ room, guestId, guest: guest.trim(), phone: phone.trim(), guests }, String(form.get('reason') ?? '').trim());
   }}>
     <Field label="Room name / number"><input name="room" defaultValue={initial?.room} required maxLength={50} autoFocus /></Field><Field label="Guests"><input name="guests" type="number" min={1} max={99} defaultValue={initial?.guests ?? 2} required /></Field>
@@ -263,7 +275,7 @@ function RoomGuestForm({ connected, initial, editing, customers, save, close, ad
   </Form></Dialog>;
 }
 
-function RoomMealEditor({ initial, menu, tables, occupiedTables, save, close }: { initial?: RoomMeal; menu: Dish[]; tables: Table[]; occupiedTables: string[]; save: (meal: RoomMeal, payNow: boolean) => string | void | Promise<string | void>; close: () => void }) {
+function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, close }: { initial?: RoomMeal; menu: Dish[]; tables: Table[]; guests: number; occupiedTables: string[]; save: (meal: RoomMeal, payNow: boolean) => string | void | Promise<string | void>; close: () => void }) {
   const [session, setSession] = useState(initial?.session ?? roomSession());
   const [date, setDate] = useState(initial?.date ?? serviceDay());
   const [time, setTime] = useState(initial?.time ?? roomTime());
@@ -280,10 +292,21 @@ function RoomMealEditor({ initial, menu, tables, occupiedTables, save, close }: 
   const categories = ['All', ...Array.from(new Set(menu.map(dish => dish.category)))];
   const visibleDishes = menu.filter(dish => (category === 'All' || dish.category === category) && dish.name.toLowerCase().includes(search.toLowerCase()));
   const items = lines.map(({ priceInput, originalPrice: _original, ...line }) => ({ ...line, price: parseMoney(priceInput) }));
+  const selectedTable = tables.find(row => row.id === table);
+  const releasedTable = initial?.tableReleased ? initial.table : undefined;
+  function tableIssue(row: Table) {
+    if (row.id === releasedTable) return '';
+    if (row.seats < guests) return 'Too few seats';
+    if (occupiedTables.includes(row.id)) return 'In use';
+    return '';
+  }
   const [saving, setSaving] = useState(false);
   const mealId = useRef(initial?.id);
   async function persist(status: RoomMeal['status'], payNow = false) {
     if (!session || !date || !time || date > serviceDay()) { setError('Choose a meal, date and time up to today.'); return; }
+    if (table && table !== releasedTable && (!selectedTable || tableIssue(selectedTable))) {
+      setError('Choose an available table with enough seats or clear the selection.'); return;
+    }
     if (!items.length || items.some(line => !Number.isSafeInteger(line.price) || line.price < 0 || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 99)) { setError('Add at least one dish and check its price and quantity.'); return; }
     if (lines.some(line => parseMoney(line.priceInput) !== line.originalPrice && !line.priceReason?.trim())) { setError('Enter a reason for each changed price.'); return; }
     if (initial && initial.status !== 'Draft' && !reason.trim()) { setError('Enter a reason for changing this saved meal.'); return; }
@@ -295,7 +318,16 @@ function RoomMealEditor({ initial, menu, tables, occupiedTables, save, close }: 
   function requestClose() { if (saving) return; if (lines.length) setDiscarding(true); else close(); }
   return <Dialog title={initial ? 'Edit meal' : 'Add meal'} description="Choose dishes, save the meal and continue the food bill." large close={requestClose}>
     {discarding && <div className="rf-warning" role="alert" ref={node => { node?.scrollIntoView({ block: 'nearest' }); }}><strong>Leave this meal without saving?</strong><p>Your last saved meal stays unchanged.</p><div className="row"><button className="btn secondary" onClick={() => setDiscarding(false)}>Keep editing</button><button className="btn secondary" onClick={close}>Discard changes</button></div></div>}
-    <div className="form-grid"><Field label="Meal"><select value={session} onChange={event => setSession(event.target.value)}>{sessions.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Meal date"><input type="date" value={date} max={serviceDay()} onChange={event => setDate(event.target.value)} /></Field><Field label="Meal time"><input type="time" value={time} onChange={event => setTime(event.target.value)} /></Field><Field label="Dining table (optional)"><select value={table} onChange={event => setTable(event.target.value)}><option value="">No table selected</option>{tables.map(row => <option key={row.id} value={row.id} disabled={occupiedTables.includes(row.id)}>{row.name}{occupiedTables.includes(row.id) ? ' · In use' : ''}</option>)}</select></Field></div>
+    <div className="form-grid"><Field label="Meal"><select value={session} onChange={event => setSession(event.target.value)}>{sessions.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Meal date"><input type="date" value={date} max={serviceDay()} onChange={event => setDate(event.target.value)} /></Field><Field label="Meal time"><input type="time" value={time} onChange={event => setTime(event.target.value)} /></Field>
+      <Field label="Dining table (optional)"><select value={table} onChange={event => setTable(event.target.value)}>
+        <option value="">No table selected</option>
+        {table && !selectedTable && <option value={table}>{table === releasedTable ? 'Previous table · Released' : 'Previous table · Unavailable'}</option>}
+        {tables.map(row => {
+          const issue = tableIssue(row);
+          return <option key={row.id} value={row.id} disabled={Boolean(issue)}>{row.name} · {row.seats} seats{row.id === releasedTable ? ' · Released' : issue ? ' · ' + issue : ''}</option>;
+        })}
+      </select></Field>
+    </div>
     <div className="rf-meal-editor-layout"><section><h3>Choose dishes</h3><SearchInput value={search} onChange={setSearch} placeholder="Search dishes…" /><Field label="Category"><select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field><div className="rf-menu-results">{!visibleDishes.length && <p className="hint" style={{ padding: 12 }}>No dishes match. Try another search or add a custom dish.</p>}{visibleDishes.map(dish => <button key={dish.id} className="rf-menu-dish" disabled={!dish.available || lines.some(line => line.id === dish.id && line.quantity >= 99)} onClick={() => { setLines(current => current.some(line => line.id === dish.id) ? current.map(line => line.id === dish.id ? { ...line, quantity: line.quantity + 1 } : line) : [...current, { id: dish.id, name: dish.name, price: dish.price, originalPrice: dish.price, priceInput: (dish.price / 100).toFixed(2), quantity: 1 }]); setError(''); }}><span>{dish.name}<small>{dish.available ? dish.category : 'Sold out'}</small></span><b>{money(dish.price)}</b><Plus size={15} /></button>)}</div><button className="text-button" onClick={() => setCustom(!custom)}><Plus size={15} />Custom dish</button>{custom && <div className="rf-custom-dish"><Field label="Custom dish name"><input maxLength={120} value={customName} onChange={event => setCustomName(event.target.value)} /></Field><Field label="Custom dish price (₹)"><input inputMode="decimal" value={customPrice} onChange={event => setCustomPrice(event.target.value)} /></Field><button className="btn secondary" onClick={() => { const price = parseMoney(customPrice); if (!customName.trim() || !Number.isSafeInteger(price) || price <= 0) { setError('Enter the custom dish name and a price greater than zero.'); return; } setLines(current => [...current, { id: 'special-' + crypto.randomUUID(), name: customName.trim(), quantity: 1, price, originalPrice: price, priceInput: customPrice, priceReason: 'Custom dish' }]); setCustom(false); setCustomName(''); setCustomPrice(''); }}>Add custom dish</button></div>}</section>
       <section><h3>Selected dishes · {items.length}</h3>{!lines.length && <Empty title="No dishes added" detail="Tap a dish to add it to this meal." />}{lines.map(line => <div className="rf-selected-dish" key={line.id}><div className="section-head"><strong>{line.name}</strong><button className="icon-button" aria-label={'Remove ' + line.name} onClick={() => setLines(current => current.filter(item => item.id !== line.id))}><Trash2 size={15} /></button></div><div className="form-grid"><Field label={'Quantity · ' + line.name}><input type="number" min={1} max={99} value={line.quantity} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, quantity: Number(event.target.value) } : item))} /></Field><Field label={'Price (₹) · ' + line.name}><input inputMode="decimal" value={line.priceInput} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceInput: event.target.value } : item))} /></Field></div>{parseMoney(line.priceInput) !== line.originalPrice && <Field label={'Price reason · ' + line.name}><input value={line.priceReason ?? ''} maxLength={240} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceReason: event.target.value } : item))} /></Field>}<Field label={'Dish note · ' + line.name}><input value={line.note ?? ''} maxLength={500} placeholder="Example: less spicy" onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, note: event.target.value } : item))} /></Field></div>)}<p className="rf-meal-subtotal">Meal subtotal <b>{items.every(line => Number.isSafeInteger(line.price)) ? money(totals(items, 0).subtotal) : 'Check prices'}</b></p></section></div>
     {initial && initial.status !== 'Draft' && <Field label="Reason for meal changes"><input value={reason} maxLength={240} onChange={event => setReason(event.target.value)} /></Field>}

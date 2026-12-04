@@ -3,19 +3,32 @@ import type { Business, Database, Role } from './demo';
 export type SignedInUser = { id: string; name: string; email: string; role: Role };
 export type ConnectedWorkspace = { user: SignedInUser; business: Business; operations: Omit<Database, 'guests' | 'business'> & { revision: number; syncVersion: string } };
 
+export const workspaceSessionExpired = 'sweet-rascal:session-expired';
+let sessionVersion = 0;
+function notifySessionExpired(status: number, version: number) {
+  if (status === 401 && version === sessionVersion && typeof window !== 'undefined') window.dispatchEvent(new Event(workspaceSessionExpired));
+}
+
 export async function workspaceRequest(path: string, options: RequestInit = {}) {
+  const version = sessionVersion;
   const result = await fetch('/api/workspace/' + path, {
     ...options, cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
   const payload = await result.json();
-  if (!result.ok) throw Object.assign(new Error(payload.message || 'The request failed. Please try again.'), { status: result.status });
+  if (!result.ok) {
+    if (path !== 'login') notifySessionExpired(result.status, version);
+    throw Object.assign(new Error(payload.message || 'The request failed. Please try again.'), { status: result.status });
+  }
+  if (path === 'login' || path === 'logout') sessionVersion += 1;
   return payload;
 }
 
 export async function downloadWorkspaceFile(path: string, filename: string, current: () => boolean = () => true) {
+  const version = sessionVersion;
   const response = await fetch('/api/workspace/' + path, { cache: 'no-store' });
   if (!response.ok) {
+    notifySessionExpired(response.status, version);
     const payload = await response.json().catch(() => null);
     throw new Error(payload?.message || 'Download failed. Please retry.');
   }

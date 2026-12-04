@@ -16,7 +16,13 @@ export type HistoryResponse = {
   generatedAt: string;
 };
 export type OverviewResponse = {
-  today: string; activeCount: number; upcomingCount: number; billsToday: number; guests: number;
+  today: string; activeCount: number; upcomingCount: number; billsToday: number; billsIssued: number; guests: number;
   sales?: number; returnedSales?: number; netSales?: number; tips?: number; averageBill?: number; dineIn?: number; parcel?: number; roomFood?: number;
   trend: { day: string; amount: number }[]; topDishes: { name: string; quantity: number }[]; recent: HistoryRow[];
 };
+
+export function dayOffset(day: string, count: number) {
+  const date = new Date(day + 'T12:00:00Z');
+  date.setUTCDate(date.getUTCDate() + count);
+  return date.toISOString().slice(0, 10);
+}

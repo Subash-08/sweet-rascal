@@ -5,7 +5,7 @@ import { LogIn, RefreshCw } from 'lucide-react';
 import { Brand, Field } from './ui';
 import Restaurant from './restaurant';
 import { WorkspaceLoader } from './workspace-loader';
-import { workspaceRequest, type ConnectedWorkspace, type SignedInUser } from '../lib/workspace-client';
+import { workspaceRequest, workspaceSessionExpired, type ConnectedWorkspace, type SignedInUser } from '../lib/workspace-client';
 
 export default function WorkspaceGate({ children }: { children?: ReactNode }) {
   const [mode, setMode] = useState<'loading' | 'demo' | 'login' | 'connected' | 'error'>('loading');
@@ -15,15 +15,30 @@ export default function WorkspaceGate({ children }: { children?: ReactNode }) {
   const load = useCallback(async () => {
     setMode('loading'); setMessage('');
     try {
-      const result = await workspaceRequest('session') as { configured: boolean; user: SignedInUser | null };
+      const result = await workspaceRequest('session?bootstrap=1') as { configured: boolean; user: SignedInUser | null } & Partial<Pick<ConnectedWorkspace, 'business' | 'operations'>>;
       if (!result.configured) { setMode('demo'); return; }
       if (!result.user) { setMode('login'); return; }
-      const [{ business }, operations] = await Promise.all([workspaceRequest('business'), workspaceRequest('operations')]);
+      const { business, operations } = result.business && result.operations ? result as ConnectedWorkspace : await Promise.all([
+        workspaceRequest('business'), workspaceRequest('operations'),
+      ]).then(([settings, snapshot]) => ({ business: settings.business, operations: snapshot }));
       setWorkspace({ user: result.user, business, operations });
       setMode('connected');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load the workspace.'); setMode('error'); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => { if (active) void load(); });
+    return () => { active = false; };
+  }, [load]);
+  useEffect(() => {
+    if (mode !== 'connected') return;
+    const expire = () => {
+      setWorkspace(undefined); setMode('login');
+      setMessage('Your session has ended. Sign in again to continue.');
+    };
+    window.addEventListener(workspaceSessionExpired, expire);
+    return () => window.removeEventListener(workspaceSessionExpired, expire);
+  }, [mode]);
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);

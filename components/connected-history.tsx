@@ -1,13 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, useTransition } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { ArrowDownUp, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, Filter, RefreshCw, Search } from 'lucide-react';
 import { methods, rupees, serviceDay, shortDate, timeZone, type Role } from '../lib/demo';
 import type { HistoryResource, HistoryResponse, HistoryRow, HistorySort } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
 import { Badge, DataTable, Empty, Field, Title, type Column } from './ui';
 import { TicketCard } from './ticket-card';
+import { WorkspaceSkeleton } from './workspace-skeleton';
 import '../app/history.css';
 
 const statuses = ['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'];
@@ -28,7 +29,7 @@ function rowTime(row: HistoryRow) {
 export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 }: {
   resource: HistoryResource; role: Role; onBill: (id: string) => void; onOrder: (id: string) => void; refresh?: number;
 }) {
-  const router = useRouter(), pathname = usePathname(), searchParams = useSearchParams();
+  const pathname = usePathname(), searchParams = useSearchParams();
   const urlQuery = searchParams.toString();
   const [navigationPending, startTransition] = useTransition();
   const filterId = useId(), hintId = useId();
@@ -83,8 +84,8 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
     const next = new URLSearchParams(urlQuery);
     if (!paginate) { next.delete('after'); next.delete('before'); next.delete('page'); }
     Object.entries(changes).forEach(([key, value]) => { if (value === null) next.delete(key); else next.set(key, value); });
-    startTransition(() => router.replace(pathname + '?' + next.toString(), { scroll: false }));
-  }, [urlQuery, pathname, router]);
+    startTransition(() => window.history.replaceState(null, '', pathname + '?' + next.toString()));
+  }, [urlQuery, pathname]);
 
   useEffect(() => {
     if (!searchPending) return;
@@ -137,7 +138,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
     { label: 'Order', render: orderLink }, dateColumn, serviceColumn, { label: 'Staff', render: row => row.actor || '—' },
     { label: 'Action', render: row => row.action || '—' }, { label: 'Details', render: row => row.detail || '—' },
   ] : active === 'refunds' ? [
-    { label: 'Bill', render: billLink }, dateColumn, amountColumn, { label: 'Method', render: row => row.method || '—' },
+    { label: 'Bill', render: billLink }, dateColumn, { label: 'Guest', render: row => row.guest || 'Guest' }, amountColumn, { label: 'Method', render: row => row.method || '—' },
     { label: 'Reason', render: row => row.reason || '—' }, { label: 'By', render: row => row.actor || '—' },
   ] : active === 'payments' ? [
     dateColumn, { label: 'Guest', render: row => row.guest || 'Guest' }, amountColumn,
@@ -181,7 +182,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
       </div>
       <p className="ch-hint" id={hintId}>{staffBills ? 'Staff can view today’s bills only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>
       {customer && <p className="ch-hint">Showing bills for the selected customer. Reset Filters to see all customers.</p>}
-      {active === 'refunds' && <p className="ch-hint">Open a bill and use Adjust issued bill to record a partial or full refund after returning the money. The original bill stays available.</p>}
+      {active === 'refunds' && <p className="ch-hint">Open a bill and choose Record refund after returning the money. The original bill stays available.</p>}
       {active === 'activity' && <p className="ch-hint">Activity loads 10 records at a time. Change the dates to look further back.</p>}
       {validation && <p className="error" role="alert">{validation}</p>}
     </section>
@@ -195,7 +196,7 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
       <p>Totals cover every matching record across all pages.{(active === 'bills' || active === 'sales') && ' Sales include GST. Sales totals exclude voided bills; refunds are listed separately.'}{method !== 'all' && (active === 'bills' || active === 'sales') && ' The method filter includes each matching bill’s full sales amount.'}{(active === 'sales' || active === 'refunds') && ' Refunds are listed by refund date.'}{active === 'payments' && ' Includes advances. Refunds are listed separately.'}</p>
     </section>}
     <section className="ch-results" aria-label={labels[active] + ' records'} aria-busy={blocked && !validation}>
-      {validation ? <div className="panel"><Empty title="Check your filters" detail="Correct the filters above to load history." /></div> : blocked ? <div className="panel ch-state" role="status"><RefreshCw size={22} aria-hidden="true" /><strong>Loading {labels[active].toLowerCase()}…</strong><span>Fetching matching records and totals.</span></div> : error ? <div className="panel ch-state" role="alert"><strong>Could not load history</strong><p>{error}</p><button type="button" className="btn secondary" onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />Retry History</button></div> : data ? <DataTable key={requestKey} rows={data.items} columns={columns} pageSize={20} mobileCard={mobileCard} empty={'No ' + labels[active].toLowerCase() + ' match these filters'} /> : null}
+      {validation ? <div className="panel"><Empty title="Check your filters" detail="Correct the filters above to load history." /></div> : blocked ? <WorkspaceSkeleton label={'Loading ' + labels[active].toLowerCase() + '...'} /> : error ? <div className="panel ch-state" role="alert"><strong>Could not load history</strong><p>{error}</p><button type="button" className="btn secondary" onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />Retry History</button></div> : data ? <DataTable key={requestKey} rows={data.items} columns={columns} pageSize={20} mobileCard={mobileCard} empty={'No ' + labels[active].toLowerCase() + ' match these filters'} /> : null}
     </section>
     <nav className="ch-pagination" aria-label="History pages"><span>{data && active !== 'activity' ? `Page ${page} · ${data.items.length} shown of ${data.total} records` : `Page ${page}`}</span><div><button type="button" className="btn secondary" disabled={!data?.previous || blocked} onClick={() => data?.previous && update({ after: null, before: data.previous, page: String(Math.max(1, page - 1)) }, true)}><ChevronLeft size={17} aria-hidden="true" />Previous</button><button type="button" className="btn secondary" disabled={!data?.next || blocked} onClick={() => data?.next && update({ before: null, after: data.next, page: String(page + 1) }, true)}>{active === 'activity' && sort === 'newest' ? 'Load older' : 'Next'}<ChevronRight size={17} aria-hidden="true" /></button></div></nav>
   </div>;

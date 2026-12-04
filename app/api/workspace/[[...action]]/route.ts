@@ -4,7 +4,8 @@ import { ZodError } from 'zod';
 import { ApiError, applicationOrigin, checkOrigin, checkPassword, currentUser, hashPassword, requireUser, sessionCookie, sessionLifetime, tokenHash } from '../../../../lib/server/auth';
 import { connectDatabase, databaseConfigured } from '../../../../lib/server/database';
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
-import { businessInput, customerInput } from '../../../../lib/server/validation';
+import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
+import { indianPhoneDigits, phoneCharacters } from '../../../../lib/indian-phone';
 import { googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
 import { exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
@@ -19,10 +20,13 @@ const cookieOptions = () => ({ httpOnly: true, secure: applicationOrigin().start
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function customerSearch(query: string) {
-  const byPhone = /^\+?\d[\d\s()-]*$/.test(query);
+  const byPhone = phoneCharacters.test(query) && /\d/.test(query);
   const sortKey: 'phone' | 'nameKey' = byPhone ? 'phone' : 'nameKey';
+  const digits = query.replace(/\D/g, '');
+  const phonePrefix = query.startsWith('+') ? (digits.startsWith('91') ? digits.slice(2) : '')
+    : digits.length < 14 && digits.startsWith('0091') ? digits.slice(4) : indianPhoneDigits(query);
   const filter = query ? byPhone
-    ? { phone: { $regex: '^' + escapeRegex(query.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '')) } }
+    ? { phone: { $regex: phonePrefix ? '^' + phonePrefix : '(?!)' } }
     : { nameKey: { $regex: '^' + escapeRegex(query.toLocaleLowerCase('en-IN')) } } : {};
   return { sortKey, filter };
 }
@@ -31,7 +35,7 @@ function failure(error: unknown) {
   if (error instanceof ZodError) return json({ message: error.issues[0]?.message || 'Check the form.' }, 400);
   if (error instanceof SyntaxError) return json({ message: 'Invalid request data.' }, 400);
   if (typeof error === 'object' && error && 'code' in error && error.code === 11000) return json({ message: 'This record already exists. Refresh and try again.' }, 409);
-  if (typeof error === 'object' && error && 'code' in error && error.code === 50) return json({ message: 'This range took too long to load. Choose a shorter date range and retry.' }, 503);
+    if (typeof error === 'object' && error && 'code' in error && error.code === 50) return json({ message: 'This request took too long. Narrow your filters or try again.' }, 503);
   return json({ message: 'Could not save or load the data. Check the database connection and retry.' }, 503);
 }
 async function body(request: NextRequest) {
@@ -49,6 +53,8 @@ function customerDto(value: Record<string, unknown>, owner: boolean, compact = f
   };
 }
 async function business() {
+  const existing = await BusinessModel.findById('restaurant').lean();
+  if (existing) return existing;
   return BusinessModel.findByIdAndUpdate('restaurant', {
     $setOnInsert: { ...initialData.business, _id: 'restaurant', contactSync: false, changedBy: 'setup', revision: 0 },
   }, { upsert: true, returnDocument: 'after' }).lean();
@@ -63,7 +69,10 @@ export async function GET(request: NextRequest, context: Context) {
   try {
     if (action === 'session') {
       if (!databaseConfigured()) return json({ configured: false, user: null });
-      return json({ configured: true, user: await currentUser() });
+      const user = await currentUser();
+      if (!user || request.nextUrl.searchParams.get('bootstrap') !== '1') return json({ configured: true, user });
+      const [settings, operations] = await Promise.all([business(), loadOperations(user)]);
+      return json({ configured: true, user, business: businessDto(settings!), operations });
     }
     const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export');
     if (action === 'customer-export') {
@@ -122,8 +131,26 @@ export async function GET(request: NextRequest, context: Context) {
     }
     if (action === 'customers') {
       const query = request.nextUrl.searchParams.get('q')?.trim().slice(0, 80) || '';
-      if (request.nextUrl.searchParams.get('picker') === '1' && query.length < 2) return json({ items: [], next: null });
+      const picker = request.nextUrl.searchParams.get('picker') === '1';
+      if (picker && query.length < 2) return json({ items: [], next: null });
       const { sortKey, filter } = customerSearch(query);
+      const fields = '_id name nameKey phone assigned sync revision';
+      const pageInput = request.nextUrl.searchParams.get('page');
+      if (!picker && pageInput !== null) {
+        const requested = Number(pageInput);
+        if (!/^\d+$/.test(pageInput) || !Number.isSafeInteger(requested) || requested < 1) {
+          throw new ApiError(400, 'Choose a valid customer page.');
+        }
+        const pageSize = 10;
+        const count = CustomerModel.countDocuments(filter);
+        if (!query) count.hint({ _id: 1 });
+        const total = await count.maxTimeMS(5000);
+        const pageCount = Math.ceil(total / pageSize);
+        const page = Math.min(requested, pageCount || 1);
+        const customers = total ? await CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
+          .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean() : [];
+        return json({ items: customers.map(value => customerDto(value, false, true)), total, page, pageCount, pageSize });
+      }
       const cursor = request.nextUrl.searchParams.get('cursor');
       let after = {};
       if (cursor) {
@@ -133,7 +160,7 @@ export async function GET(request: NextRequest, context: Context) {
         after = { $or: [{ [sortKey]: { $gt: value.value } }, { [sortKey]: value.value, _id: { $gt: value.id } }] };
       }
       const customers = await CustomerModel.find({ $and: [filter, after] })
-        .select('_id name nameKey phone assigned sync revision syncIssue syncConfirmedAt').sort({ [sortKey]: 1, _id: 1 }).limit(11).lean();
+        .select(fields).sort({ [sortKey]: 1, _id: 1 }).limit(11).lean();
       const rows = customers.slice(0, 10), last = rows.at(-1);
       return json({ items: rows.map(value => customerDto(value, false, true)),
         next: customers.length > 10 && last ? Buffer.from(JSON.stringify({ value: last[sortKey], id: last._id, query })).toString('base64url') : null });
@@ -150,8 +177,9 @@ export async function POST(request: NextRequest, context: Context) {
     await connectDatabase();
     if (action === 'login') {
       const input = await body(request);
-      if (typeof input.email !== 'string' || typeof input.password !== 'string' || input.email.length > 254 || input.password.length > 256) throw new ApiError(400, 'Enter your email and password.');
-      const email = input.email.trim().toLowerCase();
+      const emailResult = accountEmailInput.safeParse(input.email);
+      if (!emailResult.success || typeof input.password !== 'string' || input.password.length > 256) throw new ApiError(400, 'Enter your email and password.');
+      const email = emailResult.data;
       const window = Math.floor(Date.now() / 900_000);
       const attempt = await AttemptModel.findByIdAndUpdate(tokenHash(email) + '-' + window, {
         $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date((window + 2) * 900_000) },
@@ -203,10 +231,10 @@ export async function POST(request: NextRequest, context: Context) {
         if (!updated.matchedCount) throw new ApiError(404, 'Staff account not found.');
         if (!input.active) await SessionModel.deleteMany({ userId: input.id });
       } else {
-        if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120 ||
-          typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email) || input.email.length > 254 ||
+        const email = accountEmailInput.safeParse(input.email);
+        if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120 || !email.success ||
           typeof input.password !== 'string' || input.password.length < 12 || input.password.length > 256) throw new ApiError(400, 'Enter a name, email and password of at least 12 characters.');
-        await UserModel.create({ _id: randomUUID(), name: input.name.trim(), email: input.email.trim().toLowerCase(), passwordHash: await hashPassword(input.password), role: 'Staff', active: true });
+        await UserModel.create({ _id: randomUUID(), name: input.name.trim(), email: email.data, passwordHash: await hashPassword(input.password), role: 'Staff', active: true });
       }
       return json({ ok: true });
     }

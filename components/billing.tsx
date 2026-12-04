@@ -90,8 +90,8 @@ export function OrderEditor({
     advance: order.advance,
   };
   const paid = sumPayments(order.payments ?? []);
-  const total = visitTotals(order, data.business.taxRate).total + (order.tip ?? 0);
-  const due = total - (preview.advance?.amount ?? 0) - paid;
+  const { subtotal, total } = visitTotals(preview, data.business.taxRate);
+  const due = total + (order.tip ?? 0) - (preview.advance?.amount ?? 0) - paid;
   const paymentStatus = due < 0 ? 'Overpaid' : due === 0 && itemCount ? 'Paid' : preview.advance || paid ? 'Part paid' : 'Unpaid';
 
   function patch(values: Partial<Visit>) {
@@ -198,9 +198,6 @@ export function OrderEditor({
       case 'served':
         visit.items = order.items.map(line => ({ ...line, servedQuantity: line.quantity }));
         visit.servedAt = at;
-        break;
-      case 'left':
-        visit.guestLeftAt ??= at;
         break;
       case 'ready':
       case 'checkout':
@@ -390,6 +387,8 @@ export function OrderEditor({
           </li>;
         })}</ul>
         <Totals order={preview} taxRate={data.business.taxRate} paid={paid || undefined} />
+        {order.discount && order.discount.subtotal !== subtotal &&
+          <p className="hint">Dish total changed. Review the discount in checkout before recording payment.</p>}
         {due < 0 && <p className="error">Recorded amount exceeds total by {rupees(-due, true)}.</p>}
         {error && <p className="error ow-error" role="alert">{error}</p>}
         <div className="ow-actions" inert={saving} aria-busy={saving}>
@@ -410,7 +409,7 @@ export function OrderEditor({
         {order.status === 'Open' && order.id && !order.guestLeftAt && due > 0 && <details className="ow-departure-exception">
           <summary>Unpaid departure</summary>
           <p className="hint">Use when a customer leaves with money still due. The amount stays outstanding for follow-up.</p>
-          <button className="text-button" onClick={() => setConfirmLeft(true)}>{parcel ? 'Record unpaid collection' : 'Record unpaid departure'}</button>
+          <button className="text-button" disabled={saving} onClick={() => setConfirmLeft(true)}>{parcel ? 'Record unpaid collection' : 'Record unpaid departure'}</button>
         </details>}
       </section>
     </div>
@@ -426,6 +425,7 @@ export function OrderEditor({
     {dishEditor && <DishEditor line={dishEditor === 'special' ? undefined : dishEditor} close={() => setDishEditor(undefined)} save={saveDish} />}
     {confirmLeft && <Dialog title={parcel ? 'Record unpaid collection?' : 'Record unpaid departure?'} close={() => setConfirmLeft(false)}>
       <p className="ow-confirm">{due > 0 ? `This order still has ${rupees(due, true)} due. The balance stays on the order.` : 'The order and payment history stay available.'}</p>
+      <p className="hint">This saves your order changes and records the departure together.</p>
       <div className="dialog-actions">
         <button className="btn secondary" onClick={() => setConfirmLeft(false)}>Go back</button>
         <button className="btn primary" onClick={() => { setConfirmLeft(false); submit('left'); }}>{parcel ? 'Mark collected' : 'Mark guest left'}</button>
@@ -591,6 +591,9 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
       <div className="checkout-discount">
         <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>
         {order.discount && <p className="hint">{staleDiscount ? 'Dish total changed. Review the discount before payment.' : order.discount.pending ? 'Waiting for owner approval. Payment is paused.' : 'Discount applied' + (order.discount.approver ? ' · Approved by ' + order.discount.approver : '')}</p>}
+        {order.discount && <button type="button" className="text-button" disabled={recovery || saving} onClick={async () => {
+          if (await persist(() => onDiscountChange())) setAmount('');
+        }}>{order.discount.pending ? 'Withdraw request' : 'Remove adjustment'}</button>}
       </div>
       <Totals order={order} taxRate={taxRate} paid={paid} />
       </section>

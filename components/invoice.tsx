@@ -27,6 +27,7 @@ export type BillPreviewProps = {
   onShare?: (event: InvoiceShareEvent) => void;
   onDeparture?: () => void;
   onCorrect?: (input: BillCorrection) => Promise<void>;
+  linkedCustomer?: { id: string; name: string; phone: string };
 };
 
 const money = (amount: number) => rupees(amount);
@@ -266,7 +267,7 @@ function ShareInvoice({ bill, close, onShare, download, downloading }: Pick<Bill
   );
 }
 
-export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, onVoid, onShare, onDeparture, refunds = [], onCorrect }: BillPreviewProps) {
+export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, onVoid, onShare, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
   const [mono, setMono] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -330,7 +331,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
         </li>)}</ul>
       </section>}
       {canVoid && !bill.voided && !billRefunds.some(refund => refund.cancelled) && returned < paid &&
-        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>Adjust issued bill</button></div>}
+        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>Record refund</button></div>}
       {onCorrect && !bill.voided && !billRefunds.some(refund => refund.cancelled) && <div className="sr-invoice-controls sr-invoice-admin">
         <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>
       </div>}
@@ -346,7 +347,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
           catch (error) { setDownloadError(error instanceof Error ? error.message : 'Could not load original bill.'); }
         }}>View original invoice</button>
       </section>}
-      {correcting && onCorrect && <BillCorrectionDialog bill={bill} returned={returned} close={() => setCorrecting(false)} save={async input => {
+      {correcting && onCorrect && <BillCorrectionDialog bill={bill} linkedCustomer={linkedCustomer} returned={returned} close={() => setCorrecting(false)} save={async input => {
         await onCorrect(input); setCorrecting(false); setHistory(undefined);
       }} />}
       {shareOpen && !bill.voided && <ShareInvoice bill={bill} close={() => setShareOpen(false)} onShare={onShare} download={() => void download()} downloading={downloading} />}

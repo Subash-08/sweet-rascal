@@ -5,8 +5,8 @@ import { Search, X } from 'lucide-react';
 import type { Guest } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 
-export function CustomerSearch({ guests, connected, selected, onSelect }: {
-  guests: Guest[]; connected: boolean; selected?: { id: string; name: string }; onSelect: (guest?: Guest) => void;
+export function CustomerSearch({ guests, connected, selected, onSelect, emptyMessage = 'No matches. Enter guest details below or add a customer.' }: {
+  guests: Guest[]; connected: boolean; selected?: { id: string; name: string }; onSelect: (guest?: Guest) => void; emptyMessage?: string;
 }) {
   const id = useId();
   const [query, setQuery] = useState('');
@@ -53,6 +53,6 @@ export function CustomerSearch({ guests, connected, selected, onSelect }: {
       {items.map((guest, index) => <li key={guest.id} id={id + '-option-' + index} role="option" aria-selected={active === index} onMouseDown={event => event.preventDefault()}>
         <button type="button" onClick={() => choose(guest)}><strong>{guest.name}</strong><small>{guest.phone || 'No phone'}</small></button>
       </li>)}
-    </ul><p className={error ? 'error' : 'hint'} role="status">{error || (query.trim().length < 2 ? 'Type at least 2 characters.' : loading ? 'Searching…' : items.length ? 'Choose a customer, or type more to narrow the search.' : 'No matches. Enter guest details below or add a customer.')}</p></div>}
+    </ul><p className={error ? 'error' : 'hint'} role="status">{error || (query.trim().length < 2 ? 'Type at least 2 characters.' : loading ? 'Searching…' : items.length ? 'Choose a customer, or type more to narrow the search.' : emptyMessage)}</p></div>}
   </div>;
 }

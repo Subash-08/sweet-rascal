@@ -8,10 +8,29 @@ export type RoomFoodAccount = {
   date: string; taxRate: number; business: Business; meals: RoomMeal[]; payments: RoomPayment[]; paymentReversals?: PaymentReversal[]; events: OrderEvent[]; bill?: Bill;
 };
 export type RoomFoodPreview = { version: 1; accounts: RoomFoodAccount[]; customers: Guest[] };
+export const roomFoodPreviewKey = (scope: string) => 'sweet-rascal-room-food-ui-v1-' + scope;
+export function readRoomFoodPreview(scope: string): RoomFoodPreview | undefined {
+  const text = localStorage.getItem(roomFoodPreviewKey(scope));
+  if (!text) return;
+  const data = JSON.parse(text) as RoomFoodPreview;
+  if (data?.version !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.customers) ||
+    data.accounts.some(account => !Array.isArray(account?.meals) || !Array.isArray(account?.payments))) throw new Error('Invalid room food preview.');
+  return data;
+}
 export const roomTime = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
 export const roomSession = () => { const hour = Number(roomTime().slice(0, 2)); return hour < 11 ? 'Breakfast' : hour < 17 ? 'Lunch' : 'Dinner'; };
 export const roomEvent = (actor: string, action: string, detail = ''): OrderEvent => ({ id: crypto.randomUUID(), at: new Date().toISOString(), actor, action, detail });
 export const roomItems = (account: RoomFoodAccount) => account.meals.filter(meal => meal.status !== 'Draft').flatMap(meal => meal.items);
+export function roomBillItemGroups(groups: RoomFoodGroup[]) {
+  const existing = new Map(groups.flatMap(group => group.items.map(item => [item.id, group.id] as const)));
+  const groupIds = new Set(groups.map(group => group.id));
+  return (itemId: string) => {
+    const saved = existing.get(itemId);
+    if (saved || !itemId.startsWith('room-add:')) return saved;
+    const groupId = itemId.slice('room-add:'.length, itemId.lastIndexOf(':'));
+    return groupIds.has(groupId) ? groupId : undefined;
+  };
+}
 export const roomTotals = (account: RoomFoodAccount) => {
   const billed = account.bill;
   const amounts = billed ? visitTotals(billed.order, billed.taxRate) : totals(roomItems(account), account.taxRate, undefined, account.roundToRupee);

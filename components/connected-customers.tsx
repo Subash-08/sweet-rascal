@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
 import { rupees, shortDate, type Guest } from '../lib/demo';
 import type { HistoryRow } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
-import { DataTable, Empty, SearchInput, Title } from './ui';
+import { DataTable, Empty, Title } from './ui';
 import { Status } from './overview';
 import { TicketCard } from './ticket-card';
+import { WorkspaceSkeleton } from './workspace-skeleton';
 
 export function ConnectedCustomerBills({ customerId, onBill }: { customerId: string; onBill: (id: string) => void }) {
   const [result, setResult] = useState<{ items: HistoryRow[] } | { error: string }>();
@@ -23,7 +25,7 @@ export function ConnectedCustomerBills({ customerId, onBill }: { customerId: str
     return () => { active = false; };
   }, [customerId, retry]);
 
-  if (!result) return <p className="hint" role="status">Loading previous bills…</p>;
+  if (!result) return <WorkspaceSkeleton label="Loading previous bills…" />;
   if ('error' in result) return <div className="panel customer-directory"><p className="error" role="alert">{result.error}</p>
     <button className="btn secondary" onClick={() => { setResult(undefined); setRetry(value => value + 1); }}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div>;
   return <DataTable rows={result.items} empty="No bills found for this customer." columns={[
@@ -37,57 +39,111 @@ export function ConnectedCustomerBills({ customerId, onBill }: { customerId: str
     action="View bill" actionLabel={'View bill ' + row.id} onOpen={() => onBill(row.id)} />} />;
 }
 
+type CustomerPage = { items: Guest[]; total: number; page: number; pageCount: number; pageSize: number };
+
+function CustomerPagination({ data, page, change }: { data: CustomerPage; page: number; change: (page: number) => void }) {
+  const pages = [...new Set([1, page - 1, page, page + 1, data.pageCount])].filter(value => value >= 1 && value <= data.pageCount);
+  return <nav className="customer-pagination" aria-label="Customer pages">
+    <span>Page <strong>{page}</strong> of <strong>{data.pageCount}</strong></span>
+    {data.pageCount > 1 && <div className="customer-page-controls">
+      <button type="button" className="btn secondary customer-page-step" aria-label="Previous page" disabled={page <= 1} onClick={() => change(page - 1)}>
+        <ChevronLeft size={17} aria-hidden="true" /><span>Previous</span>
+      </button>
+      <ul aria-label="Page numbers">{pages.map((number, index) => <li key={number}>
+        {index > 0 && number - pages[index - 1] > 1 && <span aria-hidden="true">…</span>}
+        <button type="button" className="btn secondary" aria-label={'Page ' + number} aria-current={number === page ? 'page' : undefined}
+          onClick={() => { if (number !== page) change(number); }}>{number}</button>
+      </li>)}</ul>
+      <button type="button" className="btn secondary customer-page-step" aria-label="Next page" disabled={page >= data.pageCount} onClick={() => change(page + 1)}>
+        <span>Next</span><ChevronRight size={17} aria-hidden="true" />
+      </button>
+    </div>}
+  </nav>;
+}
+
 export function ConnectedCustomers({ refresh, add, select, canExport }: { refresh: number; add: () => void; select: (guest: Guest) => void; canExport: boolean }) {
-  const [query, setQuery] = useState('');
-  const [pages, setPages] = useState<string[]>(['']);
-  const [items, setItems] = useState<Guest[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const params = useSearchParams();
+  const query = params.get('q')?.slice(0, 80) ?? '';
+  const trimmed = query.trim();
+  const pageInput = params.get('page') ?? '1';
+  const requested = /^\d+$/.test(pageInput) && Number.isSafeInteger(Number(pageInput)) && Number(pageInput) > 0 ? Number(pageInput) : 1;
   const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ key: string; error?: string }>();
+  const [last, setLast] = useState<{ query: string; data: CustomerPage }>();
+  const [openError, setOpenError] = useState('');
+  const [opening, setOpening] = useState<string>();
+  const openRequest = useRef<AbortController | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
-  const cursor = pages.at(-1)!;
+  const key = JSON.stringify([trimmed, requested, refresh, retry]);
+  const loading = result?.key !== key;
+  const error = loading ? undefined : result.error;
+  const data = last?.query === trimmed ? last.data : undefined;
+  const page = loading && data ? Math.min(requested, data.pageCount || 1) : data?.page ?? requested;
   useEffect(() => {
     let active = true;
-    setLoading(true); setError(''); setItems([]); setNext(null);
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      workspaceRequest('customers?q=' + encodeURIComponent(query.trim()) + '&cursor=' + encodeURIComponent(cursor))
-        .then(result => { if (active) { setItems(result.items); setNext(result.next); } })
-        .catch(error => { if (active) setError(error instanceof Error ? error.message : 'Could not load customers.'); })
-        .finally(() => { if (active) setLoading(false); });
-    }, query ? 250 : 0);
-    return () => { active = false; clearTimeout(timer); };
-  }, [query, cursor, refresh, retry]);
+      workspaceRequest('customers?' + new URLSearchParams({ q: trimmed, page: String(requested) }), { signal: controller.signal })
+        .then((data: CustomerPage) => { if (active) { setLast({ query: trimmed, data }); setResult({ key }); } })
+        .catch(error => { if (active) setResult({ key, error: error instanceof Error ? error.message : 'Could not load customers.' }); });
+    }, trimmed && requested === 1 ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); if (!controller.signal.aborted) controller.abort(); };
+  }, [trimmed, requested, key]);
+  useEffect(() => () => { openRequest.current?.abort(); openRequest.current = null; }, []);
+  function navigate(nextQuery: string, nextPage: number, replace = false) {
+    const url = new URL(window.location.href);
+    if (nextQuery) url.searchParams.set('q', nextQuery); else url.searchParams.delete('q');
+    if (nextPage > 1) url.searchParams.set('page', String(nextPage)); else url.searchParams.delete('page');
+    setOpenError('');
+    if (replace) window.history.replaceState(null, '', url); else window.history.pushState(null, '', url);
+  }
   async function open(guest: Guest) {
-    setError('');
-    try { select((await workspaceRequest('customers/' + guest.id)).customer); }
-    catch (error) { setError(error instanceof Error ? error.message : 'Could not open customer.'); }
+    openRequest.current?.abort();
+    const controller = new AbortController();
+    openRequest.current = controller;
+    setOpening(guest.id); setOpenError('');
+    try {
+      const { customer } = await workspaceRequest('customers/' + encodeURIComponent(guest.id), { signal: controller.signal });
+      if (!controller.signal.aborted) select(customer);
+    } catch (error) {
+      if (!controller.signal.aborted) setOpenError(error instanceof Error ? error.message : 'Could not open customer.');
+    } finally {
+      if (openRequest.current === controller) { openRequest.current = null; setOpening(undefined); }
+    }
   }
   async function download(format: 'xlsx' | 'csv') {
     setExporting(true); setExportError('');
-    try { await downloadWorkspaceFile('customer-export?' + new URLSearchParams({ q: query.trim(), format }), 'Sweet-Rascal-customers.' + format); }
+    try { await downloadWorkspaceFile('customer-export?' + new URLSearchParams({ q: trimmed, format }), 'Sweet-Rascal-customers.' + format); }
     catch (error) { setExportError(error instanceof Error ? error.message : 'Could not export customers.'); }
     finally { setExporting(false); }
   }
   return <>
     <Title title="Customers" subtitle="Find guests by name or mobile number." action={<button className="btn primary" onClick={add}><Plus size={17} aria-hidden="true" /> Add customer</button>} />
     <section className="panel customer-directory">
-      <SearchInput value={query} onChange={value => { setQuery(value); setPages(['']); }} placeholder="Search name or mobile…" />
+      <div className="customer-directory-toolbar">
+      <label className="search"><Search size={17} aria-hidden="true" /><input type="search" name="q" aria-label="Search customers by name or mobile"
+        autoComplete="off" maxLength={80} placeholder="Search name or mobile…" value={query} onChange={event => navigate(event.target.value, 1, true)} /></label>
       {canExport && <div className="title-actions">
         <button className="btn secondary" disabled={exporting} onClick={() => void download('xlsx')}>Download customers (Excel)</button>
         <button className="btn secondary" disabled={exporting} onClick={() => void download('csv')}>Download CSV</button>
         {exporting && <span role="status">Preparing download…</span>}
-      </div>}
+      </div>}</div>
       {exportError && <p className="error" role="alert">{exportError}</p>}
-      {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} /> Try again</button></div> :
-        loading ? <p role="status">Loading customers…</p> : items.length ? <div className="customer-directory-grid">{items.map(guest =>
-          <TicketCard key={guest.id} reference={guest.phone ? '+91 ' + guest.phone : 'No phone'} guest={guest.name} status={<Status status={guest.sync} />}
-            action="View customer" onOpen={() => void open(guest)} />)}</div> : <Empty title="No customers found" detail="Search another name or add a customer." />}
-      <div className="table-foot"><span>Page {pages.length}</span><div className="row">
-        <button className="icon-button" aria-label="Previous customers" disabled={pages.length === 1 || loading} onClick={() => setPages(value => value.slice(0, -1))}><ChevronLeft size={18} /></button>
-        <button className="icon-button" aria-label="Next customers" disabled={!next || loading} onClick={() => { if (next) setPages(value => [...value, next]); }}><ChevronRight size={18} /></button>
-      </div></div>
+      {openError && <p className="error" role="alert">{openError}</p>}
+      <p className="customer-result-count" role="status">{loading ? 'Loading customers…' : error ? '' : data?.items.length ?
+        `Showing ${(data.page - 1) * data.pageSize + 1}–${(data.page - 1) * data.pageSize + data.items.length} of ${data.total} ${trimmed ? 'matching ' : ''}${data.total === 1 ? 'customer' : 'customers'}` : '0 customers found'}</p>
+      <div aria-busy={loading}>
+      {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div> :
+        loading ? <WorkspaceSkeleton label="Loading customers…" layout="cards" /> : data?.items.length ? <div className="customer-directory-grid">{data.items.map(guest =>
+          <article className="customer-list-card" key={guest.id}>
+            <div className="customer-card-main"><h2>{guest.name}</h2><p>{guest.phone ? '+91 ' + guest.phone : 'No mobile number'}</p></div>
+            {guest.sync !== 'No phone' && <Status status={guest.sync} />}
+            <button type="button" className="btn secondary compact" aria-label={'View customer ' + guest.name}
+              disabled={opening === guest.id} onClick={() => void open(guest)}>{opening === guest.id ? 'Opening…' : 'View customer'}<ArrowRight size={15} aria-hidden="true" /></button>
+          </article>)}</div> : <Empty title={trimmed ? 'No matching customers' : 'No customers yet'} detail={trimmed ? 'Try a different name or mobile number.' : 'Add a customer to start your directory.'} />}
+      </div>
+      {data && data.pageCount > 0 && <CustomerPagination data={data} page={page} change={value => navigate(query, value)} />}
     </section>
   </>;
 }

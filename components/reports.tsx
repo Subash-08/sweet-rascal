@@ -1,14 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Download, FileText, Filter } from 'lucide-react';
 import { type Bill, type Database, type Visit, methods, rupees, serviceDay, shortDate, timeZone, visitTotals } from '../lib/demo';
 import { guestLabel } from './overview';
 import { DataTable, Field, SearchInput, Title } from './ui';
 import { TicketCard } from './ticket-card';
+import { readRoomFoodPreview, seedRoomFood, type RoomFoodPreview } from '../lib/room-food-preview';
 import '../app/reports.css';
 
 const inServiceDay = (at: string) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
+const roomAccountHref = (id: string) => '/room-guest-food?account=' + encodeURIComponent(id);
 function csvDownload(name: string, rows: (string | number)[][]) {
   const csv = rows.map(row => row.map(value => {
     const text = String(value);
@@ -21,6 +25,7 @@ function csvDownload(name: string, rows: (string | number)[][]) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 export function Reports({ data, viewBill, openOrder }: { data: Database; viewBill: (bill: Bill) => void; openOrder: (order: Visit) => void }) {
+  const router = useRouter();
   const today = serviceDay();
   const [from, setFrom] = useState(today.slice(0, 8) + '01');
   const [to, setTo] = useState(today);
@@ -29,21 +34,41 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
   const [service, setService] = useState('All service');
   const [query, setQuery] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [roomPreview, setRoomPreview] = useState<RoomFoodPreview>();
+  useEffect(() => {
+    try { setRoomPreview(readRoomFoodPreview('demo') ?? seedRoomFood(data.business)); }
+    catch { setRoomPreview(seedRoomFood(data.business)); }
+  }, [data.business]);
+  const roomAccounts = roomPreview?.accounts ?? [];
+  const billsById = new Map(data.bills.map(bill => [bill.id, bill]));
+  const previewBillAccounts = new Map<string, string>();
+  for (const account of roomAccounts) {
+    if (account.bill && !billsById.has(account.bill.id)) {
+      billsById.set(account.bill.id, account.bill);
+      previewBillAccounts.set(account.bill.id, account.id);
+    }
+  }
+  function openBill(bill: Bill) {
+    const account = previewBillAccounts.get(bill.id);
+    if (account) router.push(roomAccountHref(account));
+    else viewBill(bill);
+  }
   const weekStart = new Date(Date.parse(today + 'T12:00:00Z') - 6 * 86_400_000).toISOString().slice(0, 10);
   const valid = Boolean(from && to && from <= to);
   const inRange = (day: string) => valid && day >= from && day <= to;
   const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
-  const bills = data.bills.filter(bill => !bill.voided && inRange(bill.date) &&
+  const bills = [...billsById.values()].filter(bill => !bill.voided && inRange(bill.date) &&
     (service === 'All service' || (bill.order.kind || 'Dine-in') === service) &&
     (method === 'All methods' || bill.payments.some(payment => payment.method === method) || bill.order.advance?.method === method) &&
     matches(bill.id + ' ' + guestLabel(bill.order)));
   const refunds = (data.refunds ?? []).filter(refund => {
-    const bill = data.bills.find(bill => bill.id === refund.billId);
+    const bill = billsById.get(refund.billId);
     return inRange(inServiceDay(refund.at)) && (method === 'All methods' || refund.method === method) &&
       (service === 'All service' || (bill?.order.kind || 'Dine-in') === service) &&
       matches(refund.billId + ' ' + refund.reason + ' ' + refund.actor);
   });
-  const activity = data.orders.flatMap(order => (order.events ?? []).map(event => ({ ...event, orderId: order.id, kind: order.kind || 'Dine-in' })))
+  const roomActivity = roomAccounts.flatMap(account => (account.events ?? []).map(event => ({ ...event, orderId: account.id, kind: 'Room guest food' as const })));
+  const activity = [...data.orders.flatMap(order => (order.events ?? []).map(event => ({ ...event, orderId: order.id, kind: order.kind || 'Dine-in' }))), ...roomActivity]
     .filter(event => inRange(inServiceDay(event.at)) && (service === 'All service' || event.kind === service) &&
       matches([event.orderId, event.actor, event.action, event.detail].join(' ')))
     .sort((a, b) => b.at.localeCompare(a.at));
@@ -76,7 +101,7 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
       <div id="report-filter-fields" className={'report-filter-grid' + (filtersOpen ? ' is-open' : '')}>
         <Field label="Start date"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field>
         <Field label="End date"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field>
-        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Parcel</option></select></Field>
+        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Parcel</option><option>Room guest food</option></select></Field>
         {tab !== 'Activity' && <Field label={tab === 'Sales' ? 'Bills paid using' : 'Refund method'}><select value={method} onChange={event => setMethod(event.target.value)}><option>All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
       </div>
       <SearchInput value={query} onChange={setQuery} placeholder={tab === 'Activity' ? 'Search order, staff or action…' : 'Search bill, guest or reason…'} />
@@ -87,23 +112,25 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
         <strong>{tab === 'Sales' ? rupees(sales, true) : tab === 'Refunds' ? rupees(refundAmount, true) + ' returned' : ''}</strong>
         {tab === 'Sales' && <small>Includes {rupees(gst, true)} GST. Refunds are listed by refund date in the Refunds tab.</small>}
       </section>
-      {tab === 'Sales' ? <DataTable key={tab + from + to + method + service + query} rows={bills} empty="No sales match these filters" mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={bill.date + ' · ' + (bill.order.kind || 'Dine-in')} status={<FileText size={17} />} amount={<b>{rupees(visitTotals(bill.order, bill.taxRate).total, true)}</b>} action="View bill" onOpen={() => viewBill(bill)} />}
+      {tab === 'Sales' ? <DataTable key={tab + from + to + method + service + query} rows={bills} empty="No sales match these filters" mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={bill.date + ' · ' + (bill.order.kind || 'Dine-in')} status={<FileText size={17} />} amount={<b>{rupees(visitTotals(bill.order, bill.taxRate).total, true)}</b>} action="View bill" onOpen={() => openBill(bill)} />}
         columns={[
-          { label: 'Bill', render: bill => <button className="text-button" onClick={() => viewBill(bill)}>{bill.id}</button> },
+          { label: 'Bill', render: bill => <button className="text-button" onClick={() => openBill(bill)}>{bill.id}</button> },
           { label: 'Date', render: bill => bill.date, sort: bill => bill.date },
           { label: 'Guest', render: bill => guestLabel(bill.order), sort: bill => guestLabel(bill.order) },
           { label: 'Service', render: bill => bill.order.kind || 'Dine-in' },
           { label: 'Sales incl. GST', numeric: true, render: bill => rupees(visitTotals(bill.order, bill.taxRate).total, true) },
         ]} /> : tab === 'Refunds' ? <DataTable rows={refunds} empty="No refunds match these filters" mobileCard={refund => <TicketCard reference={refund.billId} guest={rupees(refund.amount, true) + ' returned'} context={refund.reason + ' · ' + refund.actor} status={<span>{refund.cancelled ? 'Cancelled' : 'Refunded'}</span>} />}
           columns={[
-            { label: 'Bill', render: refund => <button className="text-button" onClick={() => { const bill = data.bills.find(bill => bill.id === refund.billId); if (bill) viewBill(bill); }}>{refund.billId}</button> },
+            { label: 'Bill', render: refund => <button className="text-button" onClick={() => { const bill = billsById.get(refund.billId); if (bill) openBill(bill); }}>{refund.billId}</button> },
             { label: 'Date', render: refund => inServiceDay(refund.at), sort: refund => refund.at },
             { label: 'Returned', numeric: true, render: refund => rupees(refund.amount, true) },
             { label: 'Reason', render: refund => refund.reason }, { label: 'By', render: refund => refund.actor },
             { label: 'Status', render: refund => refund.cancelled ? 'Cancelled' : 'Refunded' },
           ]} /> : <DataTable rows={activity} empty="No activity matches these filters" mobileCard={event => <TicketCard reference={event.orderId} guest={event.action} context={event.actor + ' · ' + new Date(event.at).toLocaleString('en-IN', { timeZone }) + ' · ' + (event.detail || '')} status={<span>{event.kind}</span>} />}
             columns={[
-              { label: 'Order', render: event => <button className="text-button" onClick={() => { const order = data.orders.find(order => order.id === event.orderId); if (order) openOrder(order); }}>{event.orderId}</button> },
+              { label: 'Order', render: event => event.kind === 'Room guest food'
+                ? <Link className="text-button" href={roomAccountHref(event.orderId)}>{event.orderId}</Link>
+                : <button className="text-button" onClick={() => { const order = data.orders.find(order => order.id === event.orderId); if (order) openOrder(order); }}>{event.orderId}</button> },
               { label: 'Time (IST)', render: event => new Date(event.at).toLocaleString('en-IN', { timeZone }), sort: event => event.at },
               { label: 'Staff', render: event => event.actor }, { label: 'Action', render: event => event.action }, { label: 'Details', render: event => event.detail || '—' },
             ]} />}

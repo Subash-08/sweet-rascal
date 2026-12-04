@@ -17,15 +17,19 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 export const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
+export function isLocalOrigin(url: URL) {
+  return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+}
 export function applicationOrigin() {
   try {
     const url = new URL(process.env.APP_ORIGIN?.trim() || process.env.CONTACTS_ORIGIN?.trim() || '');
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost')) return '';
+    if (url.protocol !== 'https:' && !isLocalOrigin(url)) return '';
     return url.origin;
   } catch { return ''; }
 }
 export function checkOrigin(request: NextRequest) {
-  if (!applicationOrigin() || request.headers.get('origin') !== applicationOrigin()) throw new ApiError(403, 'Open Sweet Rascal at its configured address and try again.');
+  const origin = applicationOrigin();
+  if (!origin || request.headers.get('origin') !== origin) throw new ApiError(403, 'Open Sweet Rascal at its configured address and try again.');
 }
 export async function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex');

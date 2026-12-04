@@ -10,9 +10,18 @@ export function csvCell(value: Cell) {
 }
 
 const xml = (value: Cell) => String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]!);
+function columnName(index: number) {
+  let name = '';
+  for (let column = index + 1; column > 0; column = Math.floor((column - 1) / 26)) {
+    name = String.fromCharCode(65 + (column - 1) % 26) + name;
+  }
+  return name;
+}
+
 function workbookRow(row: Cell[], number: number) {
+  if (row.length > 16_384) throw new ApiError(400, 'Excel supports up to 16,384 columns.');
   const cells = row.map((value, index) => {
-    const ref = String.fromCharCode(65 + index) + number;
+    const ref = columnName(index) + number;
     if (typeof value === 'number') return `<c r="${ref}"><v>${value}</v></c>`;
     return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
   });

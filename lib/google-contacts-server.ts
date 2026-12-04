@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { connectDatabase, databaseConfigured } from './server/database';
 import { IntegrationModel, LockModel } from './server/models';
 import { contactNoteMaxLength } from './demo';
+import { isLocalOrigin } from './server/auth';
 
 export const contactScope = 'https://www.googleapis.com/auth/contacts';
 export const cookieName = 'sr_contact_access';
@@ -24,7 +25,7 @@ export function config() {
   try {
     const url = new URL(origin);
     if ((url.origin !== origin && url.origin + '/' !== origin) ||
-      !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === 'localhost'))) return null;
+      !(url.protocol === 'https:' || isLocalOrigin(url))) return null;
     const redisUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
     const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
     const redis = redisUrl && redisToken && new URL(redisUrl).protocol === 'https:'

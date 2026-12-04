@@ -5,6 +5,7 @@ import type { PipelineStage } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
 import { InvoiceModel, OrderModel, RefundModel } from './models';
 import { occupiesTable, serviceDay, type Bill, type Visit } from '../demo';
+import { dayOffset } from '../history';
 import type { HistoryResource, HistoryResponse, HistoryRow, HistorySort, OverviewResponse } from '../history';
 
 const pageSize = 20;
@@ -13,10 +14,6 @@ const sorts = ['newest', 'oldest', 'amount-desc', 'amount-asc', 'guest'] as cons
 type Filters = { resource: HistoryResource; from: string; to: string; q: string; service: string; method: string; status: string; sort: HistorySort; customer: string };
 type CursorRow = HistoryRow & { _key: number | string };
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export function dayOffset(day: string, count: number) {
-  const date = new Date(day + 'T12:00:00Z'); date.setUTCDate(date.getUTCDate() + count);
-  return date.toISOString().slice(0, 10);
-}
 function validDay(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + 'T12:00:00Z');
@@ -59,6 +56,19 @@ function financialStages(): PipelineStage[] {
     { $set: { _total: { $add: ['$_sales', '$_tip'] } } },
   ];
 }
+function billStatusStages(idField: string, totalField: string, voided: object): (PipelineStage.Lookup | PipelineStage.Set)[] {
+  return [
+    { $lookup: { from: RefundModel.collection.name, localField: idField, foreignField: 'billId', pipeline: [
+      { $group: { _id: null, amount: { $sum: '$payload.amount' }, cancelled: { $max: '$payload.cancelled' } } },
+    ], as: '_refunds' } },
+    { $set: { _returned: { $ifNull: [{ $arrayElemAt: ['$_refunds.amount', 0] }, 0] }, _cancelled: { $ifNull: [{ $arrayElemAt: ['$_refunds.cancelled', 0] }, false] } } },
+    { $set: { status: { $switch: { branches: [
+      { case: voided, then: 'Voided' }, { case: '$_cancelled', then: 'Cancelled' },
+      { case: { $and: [{ $gt: ['$_returned', 0] }, { $gte: ['$_returned', totalField] }] }, then: 'Refunded' },
+      { case: { $gt: ['$_returned', 0] }, then: 'Part refunded' },
+    ], default: 'Paid' } } } },
+  ];
+}
 function billBase(value: Filters, withStatus = true, preview = false): PipelineStage[] {
   const match: Record<string, unknown> = value.from ? { date: { $gte: value.from, $lte: value.to } } : {};
   if (value.resource === 'sales') match['payload.voided'] = { $ne: true };
@@ -66,8 +76,9 @@ function billBase(value: Filters, withStatus = true, preview = false): PipelineS
   if (value.method !== 'all') match.$or = [{ 'payload.payments.method': value.method }, { 'payload.order.advance.method': value.method }];
   if (value.q) match.$and = [{ $or: [{ _id: { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.order.guest': { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.roomFood.room': { $regex: escapeRegex(value.q), $options: 'i' } }] }];
   const pipeline: PipelineStage[] = [{ $match: value.from ? { date: { $gte: value.from, $lte: value.to } } : {} },
-    { $set: { _originalPayload: '$payload', payload: { $ifNull: ['$correctedPayload', '$payload'] } } }, { $match: match }];
+    { $set: { payload: { $ifNull: ['$correctedPayload', '$payload'] } } }, { $match: match }];
   if (preview) {
+    pipeline.unshift({ $match: { $or: [{ 'payload.order.guestId': value.customer }, { 'correctedPayload.order.guestId': value.customer }] } });
     pipeline.push({ $match: { 'payload.order.guestId': value.customer } });
     pipeline.push({ $unionWith: { coll: OrderModel.collection.name, pipeline: [
       { $match: { 'payload.guestId': value.customer, status: 'Billed' } },
@@ -75,7 +86,8 @@ function billBase(value: Filters, withStatus = true, preview = false): PipelineS
         pipeline: [{ $match: { ...match, 'payload.order.guestId': { $in: ['', null] } } }], as: 'invoice' } },
       { $unwind: '$invoice' },
       { $replaceWith: '$invoice' },
-    ] } }, { $sort: { date: -1, _id: -1 } }, { $limit: 5 });
+    ] } }, { $group: { _id: '$_id', invoice: { $first: '$$ROOT' } } },
+    { $replaceWith: '$invoice' }, { $sort: { date: -1, _id: -1 } }, { $limit: 5 });
   } else if (value.customer) pipeline.push(
     { $lookup: { from: OrderModel.collection.name, localField: 'orderId', foreignField: '_id',
       pipeline: [{ $match: { 'payload.guestId': value.customer } }, { $project: { _id: 1 } }], as: '_customerOrders' } },
@@ -89,33 +101,25 @@ function billBase(value: Filters, withStatus = true, preview = false): PipelineS
       _total: { $add: ['$_total', { $cond: ['$_corrected', { $ifNull: ['$payload.returnedAtCorrection', 0] }, 0] }] },
     } }
   );
-  if (withStatus) pipeline.push(
-    { $lookup: { from: RefundModel.collection.name, localField: '_id', foreignField: 'billId', pipeline: [
-      { $group: { _id: null, amount: { $sum: '$payload.amount' }, cancelled: { $max: '$payload.cancelled' } } },
-    ], as: '_refunds' } },
-    { $set: { _returned: { $ifNull: [{ $arrayElemAt: ['$_refunds.amount', 0] }, 0] }, _cancelled: { $ifNull: [{ $arrayElemAt: ['$_refunds.cancelled', 0] }, false] } } },
-    { $set: { _status: { $switch: { branches: [
-      { case: { $eq: ['$payload.voided', true] }, then: 'Voided' }, { case: '$_cancelled', then: 'Cancelled' },
-      { case: { $and: [{ $gt: ['$_returned', 0] }, { $gte: ['$_returned', '$_total'] }] }, then: 'Refunded' },
-      { case: { $gt: ['$_returned', 0] }, then: 'Part refunded' },
-    ], default: 'Paid' } } } },
-  );
-  if (withStatus && value.status !== 'all') pipeline.push({ $match: { _status: value.status } });
+  if (withStatus) pipeline.push(...billStatusStages('_id', '$_total', { $eq: ['$payload.voided', true] }));
+  if (withStatus && value.status !== 'all') pipeline.push({ $match: { status: value.status } });
   return pipeline;
 }
-function pipelineFor(value: Filters, preview = false): PipelineStage[] {
+function pipelineFor(value: Filters, preview = false, deferBillStatus = false): PipelineStage[] {
   let pipeline: PipelineStage[];
   if (value.resource === 'bills' || value.resource === 'sales') {
-    pipeline = [...billBase(value, true, preview), { $project: { _id: 0, id: '$_id', billId: '$_id', orderId: '$orderId', date: 1, time: '$payload.time',
+    const voided = { $eq: ['$payload.voided', true] };
+    pipeline = [...billBase(value, !deferBillStatus, preview), { $project: { _id: 0, id: '$_id', billId: '$_id', orderId: '$orderId', date: 1, time: '$payload.time',
       guest: { $ifNull: ['$payload.order.guest', ''] }, kind: { $ifNull: ['$payload.order.kind', 'Dine-in'] },
-      total: '$_total', sales: { $cond: [{ $eq: ['$_status', 'Voided'] }, 0, '$_sales'] },
-      gst: { $cond: [{ $eq: ['$_status', 'Voided'] }, 0, { $multiply: ['$_tax', 2] }] },
-      tip: { $cond: [{ $eq: ['$_status', 'Voided'] }, 0, '$_tip'] }, status: '$_status' } }];
+      total: '$_total', sales: { $cond: [voided, 0, '$_sales'] },
+      gst: { $cond: [voided, 0, { $multiply: ['$_tax', 2] }] },
+      tip: { $cond: [voided, 0, '$_tip'] }, status: deferBillStatus ? { $cond: [voided, 'Voided', 'Paid'] } : '$status' } }];
   } else if (value.resource === 'refunds') {
     pipeline = [
       { $match: { 'payload.at': { $gte: utcStart(value.from), $lt: utcStart(dayOffset(value.to, 1)) }, ...(value.method !== 'all' ? { 'payload.method': value.method } : {}) } },
       { $lookup: { from: InvoiceModel.collection.name, localField: 'billId', foreignField: '_id', pipeline: [
-        { $project: { _id: 0, guest: '$payload.order.guest', kind: '$payload.order.kind' } },
+        { $project: { _id: 0, guest: { $ifNull: ['$correctedPayload.order.guest', '$payload.order.guest'] },
+          kind: { $ifNull: ['$correctedPayload.order.kind', '$payload.order.kind'] } } },
       ], as: '_invoice' } },
       { $project: { _id: 0, id: '$_id', billId: 1, at: '$payload.at', date: serviceDate('$payload.at'),
         guest: { $ifNull: [{ $arrayElemAt: ['$_invoice.guest', 0] }, ''] }, kind: { $ifNull: [{ $arrayElemAt: ['$_invoice.kind', 0] }, 'Dine-in'] },
@@ -184,7 +188,8 @@ function seek(params: URLSearchParams, value: Filters) {
 }
 export async function historyPage(params: URLSearchParams, user: WorkspaceUser): Promise<HistoryResponse> {
   const value = filters(params, user), paging = seek(params, value);
-  const pipeline = pipelineFor(value);
+  const deferBillStatus = ['bills', 'sales'].includes(value.resource) && value.status === 'all';
+  const pipeline = pipelineFor(value, false, deferBillStatus);
   if (value.resource === 'activity' && params.get('recent') === '1') {
     const limit = 10;
     const found = await OrderModel.aggregate<CursorRow>([...pipeline, ...paging.match,
@@ -200,7 +205,9 @@ export async function historyPage(params: URLSearchParams, user: WorkspaceUser):
   }
   const result = await modelFor(value.resource).aggregate<{ items: CursorRow[]; summary: ({ total: number } & HistoryResponse['summary'])[] }>([
     ...pipeline, { $facet: {
-      items: [...paging.match, { $sort: { _key: paging.direction, id: paging.direction } }, { $limit: pageSize + 1 }],
+      items: [...paging.match, { $sort: { _key: paging.direction, id: paging.direction } }, { $limit: pageSize + 1 },
+        ...(deferBillStatus ? [...billStatusStages('id', '$total', { $eq: ['$status', 'Voided'] }),
+          { $unset: ['_refunds', '_returned', '_cancelled'] } satisfies PipelineStage.Unset] : [])],
       summary: [{ $group: { _id: null, total: { $sum: 1 }, sales: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$sales', 0] }] } }, gst: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$gst', 0] }] } },
         tips: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$tip', 0] }] } }, amount: { $sum: { $ifNull: ['$amount', 0] } }, salesAmount: { $sum: { $ifNull: ['$salesAmount', 0] } },
         taxAmount: { $sum: { $ifNull: ['$taxAmount', 0] } }, tipAmount: { $sum: { $ifNull: ['$tipAmount', 0] } } } }],
@@ -244,43 +251,90 @@ export async function orderDetail(id: string, user: WorkspaceUser) {
   return { order, billId: (await InvoiceModel.findOne({ orderId: id }).select('_id').lean())?._id };
 }
 
-export async function overview(params: URLSearchParams, user: WorkspaceUser): Promise<OverviewResponse> {
-  const today = serviceDay(), days = params.get('days') || '7';
+export async function overview(params: URLSearchParams, user: WorkspaceUser): Promise<OverviewResponse | Pick<OverviewResponse, 'trend'>> {
+  const today = serviceDay();
+  const days = params.get('days') || '7';
   if (!['7', '14'].includes(days)) throw new ApiError(400, 'Choose a 7 or 14 day overview.');
-  const from = dayOffset(today, 1 - Number(days));
-  const base = (start: string): Filters => ({ resource: 'sales', from: start, to: today, q: '', service: 'all', method: 'all', status: 'all', sort: 'newest', customer: '' });
-  const activeMatch = { status: 'Open', 'payload.guestLeftAt': { $in: [null, ''] } };
-  async function recentBills() {
-    const filter = { date: { $gte: user.role === 'Staff' ? today : dayOffset(today, -365), $lte: today } };
-    const ids = (await InvoiceModel.find(filter).select('_id').sort({ date: -1, _id: -1 }).limit(4).lean()).map(row => row._id);
-    if (!ids.length) return [];
-    return InvoiceModel.aggregate<HistoryRow>([{ $match: { _id: { $in: ids } } }, ...billBase({ ...base(dayOffset(today, -365)), resource: 'bills' }),
-      { $sort: { date: -1, _id: -1 } }, { $project: { _id: 0, id: '$_id', date: 1, time: '$payload.time', guest: '$payload.order.guest',
-        kind: { $ifNull: ['$payload.order.kind', 'Dine-in'] }, status: '$_status', total: '$_total', sales: '$_sales', gst: { $multiply: ['$_tax', 2] }, tip: '$_tip' } }]);
+  const explicitRange = params.has('from') || params.has('to');
+  const owner = user.role === 'Owner';
+  const from = params.get('from') ?? today, to = params.get('to') ?? today;
+  const trendFrom = params.get('trendFrom') ?? (explicitRange ? from : dayOffset(today, 1 - Number(days)));
+  const trendTo = params.get('trendTo') ?? to;
+  for (const [start, end] of [[from, to], [trendFrom, trendTo]]) {
+    if (!validDay(start) || !validDay(end) || start > end || end > today || Date.parse(end) - Date.parse(start) > 365 * 86_400_000) {
+      throw new ApiError(400, 'Choose a valid range of up to 366 days ending on or before today.');
+    }
   }
-  const [daily, active, upcomingCount, recentRecords, financial, returned, top] = await Promise.all([
-    InvoiceModel.aggregate<{ count: number; guests: number }>([{ $match: { date: today, 'payload.voided': { $ne: true } } }, { $group: { _id: null, count: { $sum: 1 }, guests: { $sum: {
-      $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, { $add: ['$payload.order.covers', { $ifNull: ['$payload.order.extraCovers', 0] }] }] } } } }]),
-    OrderModel.aggregate<{ count: number; guests: number }>([{ $match: activeMatch }, { $group: { _id: null, count: { $sum: 1 }, guests: { $sum: {
-      $cond: [{ $and: [{ $ne: ['$payload.kind', 'Parcel'] }, { $eq: ['$payload.date', today] }] }, { $add: ['$payload.covers', { $ifNull: ['$payload.extraCovers', 0] }] }, 0] } } } }]),
-    OrderModel.countDocuments({ status: 'Upcoming' }),
-    recentBills(),
-    user.role === 'Owner' ? InvoiceModel.aggregate<{ _id: string; sales: number; tips: number; count: number; dineIn: number; parcel: number; roomFood: number }>([
-      ...billBase(base(from), false), { $group: { _id: '$date', sales: { $sum: '$_sales' }, tips: { $sum: '$_tip' }, count: { $sum: 1 },
-        dineIn: { $sum: { $cond: [{ $in: [{ $ifNull: ['$payload.order.kind', 'Dine-in'] }, ['Dine-in']] }, 1, 0] } }, roomFood: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Room guest food'] }, 1, 0] } }, parcel: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 1, 0] } } } },
-    ]) : Promise.resolve([]),
-    user.role === 'Owner' ? RefundModel.aggregate<{ sales: number }>([{ $match: { 'payload.at': { $gte: utcStart(today), $lt: utcStart(dayOffset(today, 1)) } } },
-      { $group: { _id: null, sales: { $sum: '$payload.salesAmount' } } }]) : Promise.resolve([]),
-    user.role === 'Owner' ? InvoiceModel.aggregate<{ name: string; quantity: number }>([{ $match: { date: today, 'payload.voided': { $ne: true } } },
-      { $unwind: '$payload.order.items' }, { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' } } },
-      { $sort: { quantity: -1, _id: 1 } }, { $limit: 5 }, { $project: { _id: 0, name: '$_id', quantity: 1 } }]) : Promise.resolve([]),
+  const trendOnly = params.get('trendOnly') === '1';
+  if (!owner && (from !== today || to !== today || params.has('trendFrom') || params.has('trendTo') || trendOnly)) {
+    throw new ApiError(403, 'Staff can view today’s overview only.');
+  }
+  const base = (start: string, end: string): Filters => ({ resource: 'sales', from: start, to: end, q: '', service: 'all', method: 'all', status: 'all', sort: 'newest', customer: '' });
+  const trendQuery = () => InvoiceModel.aggregate<{ _id: string; sales: number }>([
+    ...billBase(base(trendFrom, trendTo), false), { $group: { _id: '$date', sales: { $sum: '$_sales' } } },
+  ]).option({ maxTimeMS: 15000 });
+  function formatTrend(rows: { _id: string; sales: number }[]) {
+    const count = 1 + (Date.parse(trendTo) - Date.parse(trendFrom)) / 86_400_000;
+    const salesByDay = new Map(rows.map(row => [row._id, row.sales]));
+    return Array.from({ length: count }, (_, index) => {
+      const day = dayOffset(trendFrom, index);
+      return { day, amount: salesByDay.get(day) ?? 0 };
+    });
+  }
+  if (trendOnly) return { trend: formatTrend(await trendQuery()) };
+  const activeMatch = { status: 'Open', 'payload.guestLeftAt': { $in: [null, ''] } };
+  const guestCount = { $add: [{ $ifNull: ['$payload.order.covers', 0] }, { $ifNull: ['$payload.order.extraCovers', 0] }] };
+  const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, guestCount] };
+  type Daily = { _id: string; sales: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number };
+  const billRange = base(from, to);
+  const sameTrend = trendFrom === from && trendTo === to;
+  const currentRange = from <= today && today <= to;
+  const activeQuery = OrderModel.aggregate<{ count: number; guests: number }>([
+    { $match: activeMatch }, { $group: { _id: null, count: { $sum: 1 }, guests: { $sum: {
+      $cond: [{ $and: [{ $ne: ['$payload.kind', 'Parcel'] }, { $eq: ['$payload.date', today] }] },
+        { $add: [{ $ifNull: ['$payload.covers', 0] }, { $ifNull: ['$payload.extraCovers', 0] }] }, 0] } } } },
+  ]).option({ maxTimeMS: 15000 });
+  const recentQuery = InvoiceModel.aggregate<HistoryRow>([
+    { $match: { date: { $gte: from, $lte: to } } }, { $sort: { date: -1, _id: -1 } }, { $limit: 4 },
+    ...billBase({ ...billRange, resource: 'bills' }),
+    { $project: { _id: 0, id: '$_id', date: 1, time: '$payload.time', guest: '$payload.order.guest',
+      kind: { $ifNull: ['$payload.order.kind', 'Dine-in'] }, status: 1, ...(owner ? { total: '$_total' } : {}) } },
+  ]).option({ maxTimeMS: 15000 });
+  const [daily, active, upcomingCount, recent, trendData, returned, topDishes] = await Promise.all([
+    InvoiceModel.aggregate<Daily>(owner ? [
+      ...billBase(billRange, false), { $group: { _id: '$date', sales: { $sum: '$_sales' }, tips: { $sum: '$_tip' }, count: { $sum: 1 },
+        guests: { $sum: guestsPerBill },
+        dineIn: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$payload.order.kind', 'Dine-in'] }, 'Dine-in'] }, 1, 0] } },
+        roomFood: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Room guest food'] }, 1, 0] } },
+        parcel: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 1, 0] } },
+      } },
+    ] : [{ $match: { date: today, 'payload.voided': { $ne: true } } },
+      { $group: { _id: '$date', count: { $sum: 1 }, guests: { $sum: guestsPerBill } } }]).option({ maxTimeMS: 15000 }),
+    activeQuery,
+    OrderModel.countDocuments({ status: 'Upcoming' }).maxTimeMS(15000),
+    recentQuery,
+    owner && !sameTrend ? trendQuery() : Promise.resolve([]),
+    owner ? RefundModel.aggregate<{ sales: number }>([
+      { $match: { 'payload.at': { $gte: utcStart(from), $lt: utcStart(dayOffset(to, 1)) } } },
+      { $group: { _id: null, sales: { $sum: '$payload.salesAmount' } } },
+    ]).option({ maxTimeMS: 15000 }) : Promise.resolve([]),
+    owner ? InvoiceModel.aggregate<{ name: string; quantity: number }>([
+      { $match: { date: { $gte: from, $lte: to } } },
+      { $set: { payload: { $ifNull: ['$correctedPayload', '$payload'] } } },
+      { $match: { 'payload.voided': { $ne: true } } }, { $unwind: '$payload.order.items' },
+      { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' } } },
+      { $sort: { quantity: -1, _id: 1 } }, { $limit: 5 }, { $project: { _id: 0, name: '$_id', quantity: 1 } },
+    ]).option({ maxTimeMS: 15000 }) : Promise.resolve([]),
   ]);
-  const day = financial.find(row => row._id === today), sales = day?.sales ?? 0, returnedSales = returned[0]?.sales ?? 0;
-  return { today, activeCount: active[0]?.count ?? 0, upcomingCount, billsToday: daily[0]?.count ?? 0, guests: (daily[0]?.guests ?? 0) + (active[0]?.guests ?? 0),
-    ...(user.role === 'Owner' ? { sales, returnedSales, netSales: sales - returnedSales, tips: day?.tips ?? 0, averageBill: day?.count ? Math.round(sales / day.count) : 0,
-      dineIn: day?.dineIn ?? 0, parcel: day?.parcel ?? 0, roomFood: day?.roomFood ?? 0 } : {}),
-    trend: user.role === 'Owner' ? Array.from({ length: Number(days) }, (_, index) => { const day = dayOffset(from, index); return { day, amount: financial.find(row => row._id === day)?.sales ?? 0 }; }) : [],
-    topDishes: top, recent: recentRecords };
+  const sum = (field: Exclude<keyof Daily, '_id'>) => daily.reduce((total, row) => total + (row[field] ?? 0), 0);
+  const billsIssued = sum('count'), sales = sum('sales'), returnedSales = returned[0]?.sales ?? 0;
+  const trend = owner ? formatTrend(sameTrend ? daily : trendData) : [];
+  return { today, activeCount: active[0]?.count ?? 0, upcomingCount,
+    billsToday: daily.find(row => row._id === today)?.count ?? 0, billsIssued,
+    guests: sum('guests') + (currentRange ? active[0]?.guests ?? 0 : 0),
+    ...(owner ? { sales, returnedSales, netSales: sales - returnedSales, tips: sum('tips'),
+      averageBill: billsIssued ? Math.round(sales / billsIssued) : 0, dineIn: sum('dineIn'), parcel: sum('parcel'), roomFood: sum('roomFood') } : {}),
+    trend, topDishes, recent };
 }
 
 function csvColumns(resource: HistoryResource) {

@@ -6,6 +6,7 @@ import { type Bill, type Business, type Database, type Dish, type Guest, type Ro
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
+import { indianPhoneDigits, parseIndianPhone } from '../lib/indian-phone';
 
 export type Update = (value: SetStateAction<Database>) => void | Promise<void>;
 const recordId = (prefix: string) => prefix + '-' + crypto.randomUUID();
@@ -147,35 +148,35 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
 
 export function GuestEditor({ guest, guests, role, sync, save, close, preview = false }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean }) {
   const [companions, setCompanions] = useState(guest?.companions ?? []);
-  function normalize(phone: string) { return phone.replace(/[^0-9]/g, '').replace(/^(?:0091|91|0)(?=\d{10}$)/, ''); }
-  function validPhone(phone: string) {
-    return /^\+?[\d ().-]+$/.test(phone) && (!phone.startsWith('+') || /^91\d{10}$/.test(phone.replace(/\D/g, ''))) && /^\d{10}$/.test(normalize(phone));
-  }
   return <Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={close}><Form close={close} label="Save customer" onSave={async form => {
     const name = fieldValue(form, 'name'), rawPhone = fieldValue(form, 'phone');
     if (!name) return 'Enter the customer’s name.';
-    if (rawPhone && !validPhone(rawPhone)) return 'Enter a valid 10-digit mobile number.';
-    const phone = rawPhone ? normalize(rawPhone) : '';
-    const shared = Boolean(phone && guests.some(item => item.id !== guest?.id && normalize(item.phone) === phone));
+    const phone = parseIndianPhone(rawPhone);
+    if (phone === undefined) return 'Mobile number: enter a valid Indian mobile number or leave it blank.';
+    const shared = Boolean(phone && guests.some(item => item.id !== guest?.id && indianPhoneDigits(item.phone) === phone));
     if (shared && !form.has('shared')) return 'That phone is already saved. Confirm that it is shared.';
-    if (companions.some(item => !item.name.trim() || !validPhone(item.phone))) return 'Enter a name and valid mobile number for each additional contact.';
+    const invalidContact = companions.findIndex(item => !item.name.trim() || !parseIndianPhone(item.phone));
+    if (invalidContact !== -1) {
+      return 'Additional contact ' + (invalidContact + 1) + ': ' +
+        (!companions[invalidContact].name.trim() ? 'enter a name.' : 'enter a valid Indian mobile number.');
+    }
     const syncing = companions.filter(item => companionGoogleMode(item) !== 'none');
     if (!phone && syncing.some(item => companionGoogleMode(item) === 'grouped')) return 'Enter the customer’s main mobile number to group additional numbers.';
-    const syncPhones = [phone, ...syncing.map(item => normalize(item.phone))].filter(Boolean);
+    const syncPhones = [phone, ...syncing.map(item => indianPhoneDigits(item.phone))].filter(Boolean);
     if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
       id: guest?.id ?? recordId('guest'), name, phone,
       revision: guest?.revision, shared: form.has('shared'),
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
-      companions: companions.map(item => ({ id: item.id ?? recordId('companion'), name: item.name.trim(), phone: normalize(item.phone), googleMode: companionGoogleMode(item) })),
+      companions: companions.map(item => ({ id: item.id ?? recordId('companion'), name: item.name.trim(), phone: indianPhoneDigits(item.phone), googleMode: companionGoogleMode(item) })),
       assigned: guest?.assigned ?? role,
       sync: syncPhones.length ? 'Sync pending' : 'No phone',
     };
     return save(saved);
   }}>
     <Field label="Name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
-    <Field label="Mobile number"><input name="phone" type="tel" placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
+    <Field label="Mobile number"><input name="phone" type="tel" maxLength={24} placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
     <Field label="Phone contact note" wide><textarea name="contactNote" rows={2} maxLength={contactNoteMaxLength} defaultValue={guest?.contactNote} /></Field>
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
@@ -186,7 +187,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
           <legend className="sr-only">Additional contact {index + 1}</legend>
           <div className="companion">
             <input aria-label={'Contact ' + (index + 1) + ' name'} maxLength={120} placeholder="Name" value={item.name} onChange={event => change({ name: event.target.value })} />
-            <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" placeholder="Mobile" value={item.phone} onChange={event => change({ phone: event.target.value })} />
+            <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" maxLength={24} placeholder="Mobile" value={item.phone} onChange={event => change({ phone: event.target.value })} />
             <button type="button" className="text-button" aria-label={'Remove contact ' + (index + 1)} onClick={() => setCompanions(current => current.filter((_, i) => i !== index))}>Remove</button>
           </div>
           <Field label="Save to Google"><select value={companionGoogleMode(item)} onChange={event => change({ googleMode: event.target.value as 'grouped' | 'separate' | 'none' })}>

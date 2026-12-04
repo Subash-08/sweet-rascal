@@ -2,7 +2,9 @@
 
 Open an issued bill and select **Correct bill**. Edit the name or phone printed on that bill, dish names, quantities and prices. Add or remove dishes as needed. The form shows the corrected total and any extra payment or refund needed. Enter a reason and confirm the money movement before saving.
 
-Changes to the name or phone on a bill apply only to that bill. The saved customer profile is edited separately. Table assignment, invoice date, GST rate and invoice numbering stay tied to the original service record.
+Use **Find customer** if the bill has no linked profile. If the saved profile differs from the details already printed, confirm that the bill belongs to the selected customer. You can use the saved name and phone on the invoice or keep the details already entered. The link appears in the customer’s bill history. An existing customer link is protected, and editing the printed name or phone does not change the saved profile.
+
+Use **Visit details** to fill in missing fields. For regular bills this includes guest counts, host, referral, pet details, hometown, place of stay, and visit times. Room guest bills expose the guest count and preserve the room and meal dates. Table assignment, invoice issue date, GST rate and invoice numbering stay tied to the original service record.
 
 ### Price adjustment
 
@@ -10,7 +12,7 @@ Select **Price adjustment** inside Correct bill to reduce the subtotal by a fixe
 
 The form shows the subtotal, reduction, GST, corrected total and required settlement. Use the correction reason field for the reason. Changes to the adjustment reset the money-returned/collected confirmation. **Remove adjustment** removes an existing reduction, with any resulting collection shown before saving. The original invoice and correction history remain available. Corrected invoices display the discount and adjusted GST, and reporting uses the existing correction/refund accounting.
 
-Only the Owner can apply an issued-bill adjustment. Negative, zero, overly precise and excessive reductions are rejected. The corrected total must remain above zero; use the refund flow for a full refund. Requests without the new adjustment field retain existing adjustments for compatibility with older clients.
+Only the Owner can apply an issued-bill adjustment. Negative, zero, overly precise and excessive reductions are rejected. An existing complimentary bill can be corrected at ₹0. To return the full amount on a paid bill, use **Record refund**.
 
 The original invoice is retained. Corrected copies use the existing bill number and a recorded correction version. **Correction history** lists each reason, actor and time. **View original invoice** opens the original copy.
 
@@ -24,13 +26,15 @@ The settlement, payment details, relationship and guest-rating sections sit at t
 
 ## Manual checks
 
-1. As Owner, open a paid bill and change a guest spelling without changing its amount. Enter a reason and save. Check the correction history, then open the original.
-2. Reduce a dish price. Confirm the displayed refund against the amount actually returned. Check Refund history and Reports.
-3. Increase quantity or add a dish. Collect and confirm the extra amount, then check Payments and the corrected copy.
-4. Correct a bill that was already partially refunded. Verify that the difference uses the net amount still retained.
-5. Open the correction on two devices. Save on one, then verify the second must reopen the latest bill before saving.
-6. Sign in as Staff and verify that Correct bill is absent. Check that the original invoice remains viewable after an Owner correction.
-7. Download and print short and long bills. Check that the final settlement block sits above the page-number footer without overlapping dishes.
+Use test bills and test customer profiles for these checks.
+
+1. **Add a missed customer on a regular bill.** As Owner, open a paid bill with a manually entered guest name but no customer link. Use **Find customer** to choose a saved profile with a different name. Confirm the match and fill in the host or referral under **Visit details**. Save with a reason. Check the corrected invoice, **View original invoice**, and the customer’s **Previous bills**. The bill should appear once and payment totals should be unchanged. Reopen **Correct bill** and verify the existing link cannot be replaced.
+2. **Correct a room guest bill.** Open an issued room bill from **Room guest food → Issued bills → Open food bill → Open invoice**. Use a bill with breakfast and lunch. Link a missed customer or verify the existing link. Correct the guest count, add a dish to lunch, and remove an incorrectly billed breakfast item. Check the dish grouping, corrected total, original invoice, and customer history. If the removed dish was breakfast’s last item, the corrected invoice should omit that meal and the original should still show it.
+3. **Check extra payment and refunds.** Increase a paid bill’s quantity and verify the extra collection before saving. On a different bill with a prior partial refund, lower a dish price and verify the difference against the net amount already paid. Check **Payments**, **Reports → Refunds**, and **Correction history**. Try **Record refund** on a separate test bill to verify that you can record a refund without editing dishes.
+4. **Check discounts and complimentary bills.** In Checkout, remove an applied discount using **Remove adjustment** after recording a partial payment. Check that GST and balance recalculate and the recorded payment is still listed. On an issued ₹0 complimentary bill, correct the name or visit details. Verify the total remains ₹0 and no payment or refund is created.
+5. **Check roles and stale saves.** Open the same bill on two Owner devices. Save a correction on one, then try saving from the second. Reopen the bill when prompted and verify only one correction was recorded. Sign in as Staff and check that **Correct bill** and **Record refund** are absent.
+6. **Check contact validation.** In Customers, try `0000000000` as the main phone and as an additional contact number. Check the field-specific message. Then try saving a customer with the main phone blank and no grouped additional numbers. If testing a connected Google account, use an approved test contact and look for **Synced** or the specific reason under **Sync pending**.
+7. **Check mobile and print.** On mobile and tablet, open the customer search and Visit details without horizontal scrolling. Download and print short and long corrected bills. Use A4 portrait and check that the final settlement block and room meal headings fit.
 
 ## Development save failure
 

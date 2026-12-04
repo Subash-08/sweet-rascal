@@ -6,12 +6,13 @@ import { type RoomFoodAccount, roomEvent, roomInvoice, roomItems, roomTotals } f
 import { ApiError, type WorkspaceUser } from './auth';
 import { AuditModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RoomCommandModel } from './models';
 import { business, catalog, day, line, transaction } from './operations';
+import { parseIndianPhone } from '../indian-phone';
 
 const key = z.string().max(100);
 const reason = z.string().trim().min(1).max(240);
 const details = z.object({
   room: z.string().trim().min(1).max(50), guest: z.string().trim().min(1).max(120),
-  guestId: key, phone: z.string().trim().max(24).refine(phone => !phone || /^\+?[\d ()-]+$/.test(phone) && phone.replace(/\D/g, '').length >= 10),
+  guestId: key, phone: z.string().trim().refine(phone => parseIndianPhone(phone) !== undefined, 'Enter a valid Indian mobile number or leave it empty.'),
   guests: z.number().int().min(1).max(99),
 });
 const meal = z.object({
@@ -52,7 +53,15 @@ export async function readRoomFood(user: WorkspaceUser, id?: string) {
   const invoices = await InvoiceModel.find({ orderId: { $in: rows.filter(row => row.status === 'Billed').map(row => row._id) } })
     .select('orderId payload correctedPayload').lean();
   const bills = new Map(invoices.map(row => [row.orderId, (row.correctedPayload ?? row.payload) as Bill]));
-  const accounts = rows.map(row => ({ ...row.room as RoomFoodAccount, revision: row.revision, bill: bills.get(row._id ?? '') }));
+  const accounts = rows.map(row => {
+    const account = row.room as RoomFoodAccount;
+    const bill = bills.get(row._id ?? '');
+    const guest = bill?.order;
+    return { ...account, revision: row.revision, bill, ...(guest && {
+      guest: guest.guest || account.guest, phone: guest.guestPhone ?? account.phone,
+      guestId: guest.guestId, guests: guest.covers,
+    }) };
+  });
   return { accounts };
 }
 
@@ -94,7 +103,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       })) fail('This guest already has an open food bill for that room.');
       if (action.type === 'details' && account.meals.length && !action.reason) fail('Enter a reason for the change.');
       if (account.payments.length && action.details.guestId !== account.guestId) fail('The linked customer cannot change after a payment.');
-      Object.assign(account, action.details);
+      Object.assign(account, action.details, { phone: parseIndianPhone(action.details.phone) ?? '' });
       label = action.type === 'open' ? 'Room food bill opened' : 'Room food guest details updated';
       detail = action.type === 'details' ? action.reason ?? '' : account.room;
     } else if (action.type === 'meal') {

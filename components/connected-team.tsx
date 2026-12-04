@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { workspaceRequest, type SignedInUser } from '../lib/workspace-client';
 import { DataTable, Dialog, Field, Title } from './ui';
+import { WorkspaceSkeleton } from './workspace-skeleton';
 
 type TeamMember = SignedInUser & { active: boolean };
 export function ConnectedTeam({ currentId }: { currentId: string }) {
-  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [members, setMembers] = useState<TeamMember[]>();
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -17,11 +18,11 @@ export function ConnectedTeam({ currentId }: { currentId: string }) {
   return <>
     <Title title="Staff & access" subtitle="Owners manage settings and reports. Staff take orders and manage guests." action={<button className="btn primary" onClick={() => setAdding(true)}><Plus size={17} /> Add staff</button>} />
     {error && <p className="error" role="alert">{error}</p>}
-    <DataTable rows={members} columns={[
+    {members ? <DataTable rows={members} columns={[
       { label: 'Name', render: member => member.name }, { label: 'Email', render: member => member.email },
       { label: 'Role', render: member => member.role }, { label: 'Access', render: member => member.active ? 'Active' : 'Disabled' },
       { label: 'Action', render: member => member.id === currentId ? 'Your account' : <button className="btn secondary compact" disabled={busy} onClick={() => setChanging(member)}>{member.active ? 'Disable access' : 'Enable access'}</button> },
-    ]} />
+    ]} /> : !error && <WorkspaceSkeleton label="Loading staff accounts…" />}
     {changing && <Dialog title={changing.active ? 'Disable staff access?' : 'Enable staff access?'} close={() => { if (!busy) setChanging(undefined); }}>
       <p>{changing.name}{changing.active ? ' will be signed out and lose access.' : ' will be able to sign in again.'}</p>
       <div className="dialog-actions"><button className="btn secondary" disabled={busy} onClick={() => setChanging(undefined)}>Go back</button><button className="btn primary" disabled={busy} onClick={async () => {

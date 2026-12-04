@@ -5,6 +5,7 @@ import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { pageAtPath, pagePaths } from '../lib/routes';
+import { parseIndianPhone } from '../lib/indian-phone';
 import { WorkspaceContentContext } from './workspace-content';
 import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, CreditCard, Ellipsis, FileText, History, LayoutDashboard, LayoutGrid, LogOut, Plus, ReceiptText, RefreshCw, Search, Settings2, ShieldCheck, UserRound, Users, Utensils, X } from 'lucide-react';
 import { HeartMark } from './heart-mark';
@@ -90,7 +91,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const [readVersion, setReadVersion] = useState(0);
   const [billRetry, setBillRetry] = useState(0);
   const [billLoad, setBillLoad] = useState<{ id: string; error?: string; loaded?: boolean }>();
-  const selectedBillId = connected ? searchParams.get('bill') : null;
+  const selectedBillId = connected && allowed.includes(page) ? searchParams.get('bill') : null;
   const readingBill = useRef(false);
   readingBill.current = Boolean(selectedBillId);
   const historyRequest = useRef<AbortController | null>(null);
@@ -301,7 +302,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       operationsVersion.current = operations.syncVersion;
       update(state => ({ ...state, ...operations, business }));
       setDetail(undefined); setCheckout(undefined); editorChanged.current = false;
-      setReadVersion(value => value + 1); setBillRetry(value => value + 1);
+      setReadVersion(value => value + 1); setBillRetry(value => value + 1); setCustomerRefresh(value => value + 1);
       setMessage('Latest restaurant data loaded.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not refresh.'); }
     finally { mutationLock.current = false; setSaving(false); }
@@ -385,12 +386,16 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     } catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not open order.'); }
   }
   function selectGuest(guest?: Guest) {
-    go('Customers');
-    if (guest) setDetail({ kind: 'guest', id: guest.id });
+    if (page !== 'Customers') go('Customers');
+    setDetail(guest ? { kind: 'guest', id: guest.id } : undefined);
+    window.scrollTo({ top: 0 });
   }
   function visitError(visit: Visit, billing = false) {
-    if (visit.id && !database.orders.some(order => order.id === visit.id && activeOrder(order))) return 'This order has already been closed.';
+    const savedOrder = database.orders.find(order => order.id === visit.id && activeOrder(order));
+    if (visit.id && !savedOrder) return 'This order has already been closed.';
+    if (visit.guestPhone !== savedOrder?.guestPhone && parseIndianPhone(visit.guestPhone ?? '') === undefined) return 'Enter a valid Indian guest mobile number.';
     if (billing && !visit.items.length) return 'Add a dish before billing.';
+    if (visit.kind !== 'Parcel' && (billing || visit.status === 'Open' || visit.status === 'Upcoming') && visit.covers < 1) return 'Enter at least one guest for a dine-in order.';
     if (billing && visit.kind !== 'Parcel' && !visit.table) return 'Choose a table before issuing this dine-in bill.';
     const table = database.tables.find(item => item.id === visit.table);
     if (visit.kind !== 'Parcel' && visit.table && !table) return 'Choose an existing table.';
@@ -453,7 +458,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     }
     if (action === 'left') {
       if (database.orders.find(order => order.id === visit.id)?.guestLeftAt) return 'Departure has already been recorded.';
-      updated.guestLeftAt ??= now;
+      if (!connected) updated.guestLeftAt ??= now;
       updated.readyForBilling = true;
     }
     if (action === 'ready') { updated.readyForBilling = true; updated.status = 'Open'; updated.takenAt ??= now; }
@@ -656,7 +661,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   else if (bill && (page === 'Bills' || Boolean(selectedBillId))) {
     const visit = database.orders.find(item => item.id === bill.order.id);
     const awaitingDeparture = visit?.kind !== 'Room guest food' && visit?.status === 'Billed' && visit.takenAt && !visit.guestLeftAt;
-    body = <BillPreview key={bill.id} bill={bill} refunds={data.refunds} table={bill.tableName ?? (bill.order.table ? tableName(database, bill.order.table) : '')} close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={role === 'Owner'} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && role === 'Owner' ? async input => {
+    body = <BillPreview key={bill.id} bill={bill} refunds={data.refunds} table={bill.tableName ?? (bill.order.table ? tableName(database, bill.order.table) : '')}
+      linkedCustomer={visit?.guestId ? { id: visit.guestId, name: visit.guest, phone: visit.guestPhone ?? '' } : undefined}
+      close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={role === 'Owner'} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && role === 'Owner' ? async input => {
       const result = await requestMutation('correct-bill', input);
       update(state => ({ ...state, bills: [...state.bills.filter(item => item.id !== result.bill.id), result.bill],
         orders: result.order ? putOrder(state, result.order) : state.orders,

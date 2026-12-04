@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import { companionGoogleMode, contactNoteMaxLength } from '../demo';
+import { parseIndianPhone } from '../indian-phone';
 
-const phone = z.string().max(24).refine(value => value === '' || /^\+?[\d ().-]+$/.test(value), 'Enter a valid mobile number.')
-  .refine(value => !value.startsWith('+') || /^91\d{10}$/.test(value.replace(/\D/g, '')), 'Use an Indian mobile number.')
-  .transform(value => value.replace(/\D/g, '').replace(/^(0091|91|0)(?=\d{10}$)/, ''))
-  .refine(value => value === '' || /^\d{10}$/.test(value), 'Enter a valid Indian mobile number.');
+export const mobileNumberInput = z.string().transform((value, ctx) => {
+  const phone = parseIndianPhone(value);
+  if (phone !== undefined) return phone;
+  ctx.addIssue({ code: 'custom', message: 'Enter a valid Indian mobile number.' });
+  return z.NEVER;
+});
+const phone = mobileNumberInput;
+export const accountEmailInput = z.string().trim().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/).toLowerCase();
 const id = z.string().regex(/^(guest|companion)-[a-f\d-]{36}$/i);
 export const customerInput = z.object({
   id, name: z.string().trim().min(1).max(120), phone,

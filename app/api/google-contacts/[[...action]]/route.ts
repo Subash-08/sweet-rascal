@@ -18,6 +18,29 @@ const sessionSeconds = 60 * 60 * 12;
 const response = (body: object, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const cookie = (secure: boolean, maxAge: number) => ({ httpOnly: true, secure, maxAge, sameSite: 'lax' as const, path: '/api/google-contacts' });
 
+async function readContactBody(request: NextRequest, limit: number): Promise<unknown> {
+  const reader = request.body?.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let raw = '';
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > limit) {
+          await reader.cancel().catch(() => {});
+          throw new ContactError(413, 'Contact data is too long.');
+        }
+        raw += decoder.decode(value, { stream: true });
+      }
+      raw += decoder.decode();
+    } finally { reader.releaseLock(); }
+  }
+  return JSON.parse(raw);
+}
+
 async function session(request: NextRequest, settings: NonNullable<ReturnType<typeof config>>) {
   if (databaseConfigured()) {
     const user = await currentUser();
@@ -104,10 +127,11 @@ export async function POST(request: NextRequest, context: Context) {
       return next;
     }
     if (action === 'sync') {
-      const raw = await request.text();
-      if (raw.length > 4096) return response({ message: 'Contact data is too long.' }, 400);
-      if (databaseConfigured()) {
-        const { id } = JSON.parse(raw);
+      const connectedWorkspace = databaseConfigured();
+      // The connected workspace sends only an ID. The preview sends the full note and labeled numbers.
+      const payload = await readContactBody(request, connectedWorkspace ? 4096 : 32_768);
+      if (connectedWorkspace) {
+        const id = (payload as { id?: unknown } | null)?.id;
         if (typeof id !== 'string') return response({ message: 'Choose a saved customer.' }, 400);
         const customer = await CustomerModel.findById(id).lean();
         if (!customer) return response({ message: 'Save this customer before syncing.' }, 404);
@@ -129,7 +153,7 @@ export async function POST(request: NextRequest, context: Context) {
           throw error;
         }
       }
-      const input = contactInput(JSON.parse(raw));
+      const input = contactInput(payload);
       await singleContactWrite(settings, () => syncContact(settings, input));
       return response({ synced: true });
     }

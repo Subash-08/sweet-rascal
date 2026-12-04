@@ -21,7 +21,7 @@ export function RefundDialog({ bill, refunds, close, save }: {
   const [saving, setSaving] = useState(false);
   const attempt = useRef<{ payload: string; id: string }>(null);
   const partialAmount = parseMoney(amount);
-  return <Dialog title="Adjust issued bill" description={bill.id + ' · ' + (bill.order.guest || 'Guest')} close={() => { if (!saving) close(); }}>
+  return <Dialog title="Record refund" description={bill.id + ' · ' + (bill.order.guest || 'Guest')} close={() => { if (!saving) close(); }}>
     <form onSubmit={async event => {
       event.preventDefault();
       if (saving) return;
