@@ -1,6 +1,6 @@
 'use client';
 
-import { cloneElement, isValidElement, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { cloneElement, isValidElement, useId, useState, type FormEvent, type ReactNode, type Ref } from 'react';
 import { ArrowDownUp, ChevronLeft, ChevronRight, Search, X, Inbox } from 'lucide-react';
 import { HeartMark } from './heart-mark';
 
@@ -30,21 +30,21 @@ export function Dialog({ title, description, close, children, large }: { title: 
   </dialog>;
 }
 
-export function Form({ children, onSave, close, label = 'Save', danger = false }: {
-  children: ReactNode; onSave: (data: FormData) => string | void | Promise<string | void>; close: () => void; label?: string; danger?: boolean;
+export function Form({ children, onSave, close, label = 'Save', danger = false, submitDisabled = false, formRef }: {
+  children: ReactNode; onSave: (data: FormData) => string | void | Promise<string | void>; close: () => void; label?: string; danger?: boolean; submitDisabled?: boolean; formRef?: Ref<HTMLFormElement>;
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || submitDisabled) return;
     const data = new FormData(event.currentTarget);
     setBusy(true); setError('');
     try { setError(await onSave(data) ?? ''); }
     catch (error) { setError(error instanceof Error ? error.message : 'Could not save. Please try again.'); }
     finally { setBusy(false); }
   }
-  return <form onSubmit={submit} aria-busy={busy}><fieldset className="form-grid form-fields" disabled={busy}>{children}</fieldset>{error && <p className="error" role="alert">{error}</p>}<div className="dialog-actions"><button className="btn secondary" type="button" disabled={busy} onClick={close}>Cancel</button><button disabled={busy} className={'btn ' + (danger ? 'danger' : 'primary')}>{busy ? 'Saving…' : label}</button></div></form>;
+  return <form ref={formRef} onSubmit={submit} aria-busy={busy}><fieldset className="form-grid form-fields" disabled={busy}>{children}</fieldset>{error && <p className="error" role="alert">{error}</p>}<div className="dialog-actions"><button className="btn secondary" type="button" disabled={busy} onClick={close}>Cancel</button><button disabled={busy || submitDisabled} className={'btn ' + (danger ? 'danger' : 'primary')}>{busy ? 'Saving…' : label}</button></div></form>;
 }
 
 export function Title({ title, subtitle, action }: { title: string; subtitle: string; action?: ReactNode }) {

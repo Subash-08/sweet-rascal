@@ -32,6 +32,9 @@ body { margin: 0; min-width: 320px; }
 .customer-results button { display: grid; width: 100%; gap: 2px; min-height: 48px; padding: 8px; text-align: left; border-radius: 6px; }
 .customer-results [aria-selected="true"], .customer-results button:hover { background: var(--accent-soft); }
 .customer-directory { padding: 16px; display: grid; gap: 16px; }
+.contact-note-actions .btn, .contact-note-actions .text-button { min-height: 44px; }
+.contact-note-status:empty { display: none; }
+.contact-note-status p { margin: 4px 0 0; }
 .customer-directory-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
 .customer-directory-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .customer-directory-toolbar .search { flex: 1 1 250px; max-width: 420px; min-width: 0; }

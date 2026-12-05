@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, type ReactNode, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, contactNoteMaxLength, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
+import { ContactNote } from './contact-note';
 import { indianPhoneDigits, parseIndianPhone } from '../lib/indian-phone';
 
 export type Update = (value: SetStateAction<Database>) => void | Promise<void>;
@@ -148,7 +149,33 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
 
 export function GuestEditor({ guest, guests, role, sync, save, close, preview = false }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean }) {
   const [companions, setCompanions] = useState(guest?.companions ?? []);
-  return <Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={close}><Form close={close} label="Save customer" onSave={async form => {
+  const [dictating, setDictating] = useState(false);
+  const [closeChoice, setCloseChoice] = useState<'confirm' | 'save'>();
+  const formElement = useRef<HTMLFormElement>(null);
+  const saving = useRef(false);
+  const customerId = useRef(guest?.id);
+  const companionsChanged = JSON.stringify(companions) !== JSON.stringify(guest?.companions ?? []);
+  function requestClose() {
+    if (saving.current) return;
+    if (dictating || companionsChanged || hasCustomerFormEdits(formElement.current)) setCloseChoice('confirm');
+    else close();
+  }
+  useEffect(() => {
+    if (closeChoice !== 'save') return;
+    setCloseChoice(undefined);
+    formElement.current?.requestSubmit();
+  }, [closeChoice]);
+  useEffect(() => {
+    function warn(event: BeforeUnloadEvent) {
+      if (!saving.current && !dictating && !companionsChanged && !hasCustomerFormEdits(formElement.current)) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [companionsChanged, dictating]);
+  return <><Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={requestClose}><Form formRef={formElement} close={requestClose} label="Save customer" submitDisabled={dictating} onSave={async form => {
+    if (saving.current) return;
     const name = fieldValue(form, 'name'), rawPhone = fieldValue(form, 'phone');
     if (!name) return 'Enter the customer’s name.';
     const phone = parseIndianPhone(rawPhone);
@@ -165,7 +192,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     const syncPhones = [phone, ...syncing.map(item => indianPhoneDigits(item.phone))].filter(Boolean);
     if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
-      id: guest?.id ?? recordId('guest'), name, phone,
+      id: customerId.current ??= recordId('guest'), name, phone,
       revision: guest?.revision, shared: form.has('shared'),
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
@@ -173,12 +200,14 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
       assigned: guest?.assigned ?? role,
       sync: syncPhones.length ? 'Sync pending' : 'No phone',
     };
-    return save(saved);
+    saving.current = true;
+    try { return await save(saved); }
+    finally { saving.current = false; }
   }}>
     <Field label="Name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
     <Field label="Mobile number"><input name="phone" type="tel" maxLength={24} placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
-    <Field label="Phone contact note" wide><textarea name="contactNote" rows={2} maxLength={contactNoteMaxLength} defaultValue={guest?.contactNote} /></Field>
+    <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
     <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" disabled={companions.length >= 10} onClick={() => setCompanions([...companions, { id: recordId('companion'), name: '', phone: '', googleMode: 'grouped' }])}><Plus size={14} /> Add</button></div>
       {companions.map((item, index) => {
@@ -197,7 +226,23 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
       })}
     </div>
     {role === 'Owner' && <Field label="Private owner notes" wide><textarea name="notes" rows={3} defaultValue={guest?.notes} /></Field>}
-  </Form></Dialog>;
+  </Form></Dialog>
+  {closeChoice === 'confirm' && <Dialog title="Unsaved customer details" close={() => setCloseChoice(undefined)}>
+    <p>{dictating ? 'Keep editing and stop dictation before saving. Discarding cancels the recording and removes your unsaved changes.' : 'Save your changes before closing, or discard them.'}</p>
+    <div className="dialog-actions">
+      <button type="button" className="btn secondary" autoFocus onClick={() => setCloseChoice(undefined)}>Keep editing</button>
+      <button type="button" className="btn secondary" onClick={close}>Discard changes</button>
+      <button type="button" className="btn primary" disabled={dictating} onClick={() => setCloseChoice('save')}>Save customer</button>
+    </div>
+  </Dialog>}
+  </>;
+}
+
+function hasCustomerFormEdits(form: HTMLFormElement | null) {
+  return form && Array.from(form.elements).some(field => {
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.name) return false;
+    return field instanceof HTMLInputElement && field.type === 'checkbox' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue;
+  });
 }
 
 export function Customers({ data, role, selected, select, edit, add, viewBill, retry, viewHistory, previousBills }: { data: Database; role: Role; selected?: Guest; select: (guest?: Guest) => void; edit: (guest: Guest) => void; add: () => void; viewBill: (bill: Bill) => void; retry: (guest: Guest) => void; viewHistory?: (guest: Guest) => void; previousBills?: ReactNode }) {
