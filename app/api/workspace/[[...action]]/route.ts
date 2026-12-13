@@ -6,7 +6,7 @@ import { connectDatabase, databaseConfigured } from '../../../../lib/server/data
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
 import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
 import { indianPhoneDigits, phoneCharacters } from '../../../../lib/indian-phone';
-import { googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
+import { contactFullName, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
 import { exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
@@ -48,7 +48,7 @@ async function body(request: NextRequest) {
 }
 function customerDto(value: Record<string, unknown>, owner: boolean, compact = false) {
   return {
-    id: value._id, name: value.name, phone: value.phone, assigned: value.assigned, sync: value.sync, revision: value.revision,
+    id: value._id, name: value.name, surname: value.surname, phone: value.phone, assigned: value.assigned, sync: value.sync, revision: value.revision,
     notes: owner && !compact ? value.notes : '', contactNote: compact ? '' : value.contactNote,
     companions: compact ? [] : value.companions, syncIssue: value.syncIssue, syncConfirmedAt: value.syncConfirmedAt,
   };
@@ -82,10 +82,10 @@ export async function GET(request: NextRequest, context: Context) {
       const query = request.nextUrl.searchParams.get('q')?.trim().slice(0, 80) ?? '';
       const { filter, sortKey } = customerSearch(query);
       async function* rows() {
-        const cursor = CustomerModel.find(filter).select('_id name phone contactNote companions sync').sort({ [sortKey]: 1, _id: 1 }).lean().cursor({ batchSize: 100 });
+        const cursor = CustomerModel.find(filter).select('_id name surname phone contactNote companions sync').sort({ [sortKey]: 1, _id: 1 }).lean().cursor({ batchSize: 100 });
         try {
           for await (const guest of cursor) {
-            yield [guest._id, guest.name, guest.phone, guest.contactNote, guest.companions?.map(person => `${person.name} (${person.phone})`).join('; '), guest.sync];
+            yield [guest._id, contactFullName(guest), guest.phone, guest.contactNote, guest.companions?.map(person => `${contactFullName(person)} (${person.phone})`).join('; '), guest.sync];
           }
         } finally { await cursor.close(); }
       }
@@ -137,7 +137,7 @@ export async function GET(request: NextRequest, context: Context) {
       const picker = request.nextUrl.searchParams.get('picker') === '1';
       if (picker && query.length < 2) return json({ items: [], next: null });
       const { sortKey, filter } = customerSearch(query);
-      const fields = '_id name nameKey phone assigned sync revision';
+      const fields = '_id name surname nameKey phone assigned sync revision';
       const pageInput = request.nextUrl.searchParams.get('page');
       if (!picker && pageInput !== null) {
         const requested = Number(pageInput);
@@ -247,7 +247,8 @@ export async function POST(request: NextRequest, context: Context) {
       if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
       if (value.phone && !value.shared && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone })) throw new ApiError(409, 'That phone is already saved. Confirm that the number is shared.');
       const sync: 'Sync pending' | 'No phone' = googleContactsForGuest(value).length ? 'Sync pending' : 'No phone';
-      const fields = { name: value.name, nameKey: value.name.toLocaleLowerCase('en-IN'), phone: value.phone,
+      const surname = value.surname ?? previous?.surname;
+      const fields = { name: value.name, surname, nameKey: contactFullName({ name: value.name, surname }).toLocaleLowerCase('en-IN'), phone: value.phone,
         contactNote: value.contactNote, companions: value.companions, notes: user.role === 'Owner' ? value.notes : previous?.notes || '',
         assigned: previous?.assigned || user.role, changedBy: user.id, sync };
       let saved;

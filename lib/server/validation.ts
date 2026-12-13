@@ -11,10 +11,11 @@ export const mobileNumberInput = z.string().transform((value, ctx) => {
 const phone = mobileNumberInput;
 export const accountEmailInput = z.string().trim().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/).toLowerCase();
 const id = z.string().regex(/^(guest|companion)-[a-f\d-]{36}$/i);
+const surname = z.string().trim().max(120).optional();
 export const customerInput = z.object({
-  id, name: z.string().trim().min(1).max(120), phone,
+  id, name: z.string().trim().min(1).max(120), surname, phone,
   notes: z.string().max(2000).default(''), contactNote: z.string().max(contactNoteMaxLength, 'Phone contact note must be 3,000 characters or fewer.').default(''),
-  companions: z.array(z.object({ id, name: z.string().trim().min(1).max(120), phone: phone.refine(Boolean), saveToGoogle: z.boolean().optional(),
+  companions: z.array(z.object({ id, name: z.string().trim().min(1).max(120), surname, phone: phone.refine(Boolean), saveToGoogle: z.boolean().optional(),
     googleMode: z.enum(['grouped', 'separate', 'none']).optional() })).max(10).default([]),
   revision: z.number().int().nonnegative().optional(), shared: z.boolean().optional(),
 }).refine(value => Boolean(value.phone) || !value.companions.some(person => companionGoogleMode(person) === 'grouped'),

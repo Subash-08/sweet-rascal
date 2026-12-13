@@ -21,11 +21,13 @@ sessionSchema.index({ userId: 1 });
 
 const companionSchema = new Schema({
   id: { type: String, required: true }, name: { type: String, required: true },
+  surname: { type: String },
   phone: { type: String, required: true }, saveToGoogle: { type: Boolean, default: false },
   googleMode: { type: String, enum: ['grouped', 'separate', 'none'] },
 }, { _id: false });
 const customerSchema = new Schema({
   _id: { type: String, required: true }, name: { type: String, required: true },
+  surname: { type: String },
   nameKey: { type: String, required: true }, phone: { type: String, default: '' },
   notes: { type: String, default: '' }, contactNote: { type: String, default: '' },
   companions: { type: [companionSchema], default: [] },

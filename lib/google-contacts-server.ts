@@ -130,10 +130,10 @@ export function identity(access: string) {
 
 type GooglePerson = {
   resourceName: string; metadata?: { sources?: unknown[] }; clientData?: { key: string; value: string }[];
-  names?: { displayName?: string; givenName?: string }[];
+  names?: { displayName?: string; givenName?: string; familyName?: string; middleName?: string; honorificPrefix?: string; honorificSuffix?: string }[];
   phoneNumbers?: { value: string; canonicalForm?: string; type?: string }[];
 };
-type Contact = { id: string; name: string; phone: string; note: string; additionalPhones: { name: string; phone: string }[] };
+type Contact = { id: string; name: string; surname?: string; phone: string; note: string; additionalPhones: { name: string; phone: string }[] };
 const marker = 'sweet_rascal_contact_id';
 const phoneMarker = 'sweet_rascal_managed_phones';
 const fields = 'metadata,names,phoneNumbers,clientData';
@@ -150,6 +150,9 @@ export function contactInput(raw: unknown): Contact {
       typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 ||
       typeof value.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(value.phone) || !normalPhone(value.phone) ||
       typeof value.note !== 'string') throw new ContactError(400, 'Enter a name and valid mobile number.');
+  if (value.surname !== undefined && (typeof value.surname !== 'string' || value.surname.trim().length > 120)) {
+    throw new ContactError(400, 'Surname must be 120 characters or fewer.');
+  }
   if (value.note.length > contactNoteMaxLength) throw new ContactError(400, 'Phone contact note must be 3,000 characters or fewer.');
   const additionalPhones = value.additionalPhones ?? [];
   if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
@@ -162,7 +165,7 @@ export function contactInput(raw: unknown): Contact {
   if (new Set([phone, ...normalized.map(item => item.phone)]).size !== normalized.length + 1) {
     throw new ContactError(409, 'Use each mobile number only once in a Google contact.');
   }
-  return { id: value.id, name: value.name.trim(), phone, note: value.note.trim(), additionalPhones: normalized };
+  return { id: value.id, name: value.name.trim(), surname: value.surname?.trim(), phone, note: value.note.trim(), additionalPhones: normalized };
 }
 
 let tail: Promise<unknown> = Promise.resolve();
@@ -254,7 +257,9 @@ export async function syncContact(c: Config, input: Contact) {
     const number = normalPhone(phone.canonicalForm ?? phone.value);
     return !requestedPhones.has(number) && !previousManaged.has(number);
   }).map(({ value, type }) => ({ value, type }));
-  const managed = { names: [{ givenName: input.name }], phoneNumbers: [{ value: '+91' + input.phone, type: 'mobile' },
+  const { familyName, middleName, honorificPrefix, honorificSuffix } = match?.names?.[0] ?? {};
+  const managed = { names: [{ givenName: input.name, familyName: input.surname ?? familyName, middleName, honorificPrefix, honorificSuffix }],
+    phoneNumbers: [{ value: '+91' + input.phone, type: 'mobile' },
       ...input.additionalPhones.map(item => ({ value: '+91' + item.phone, type: item.name })), ...extraPhones],
     biographies: input.note ? [{ value: input.note, contentType: 'TEXT_PLAIN' }] : [] };
   if (match) {

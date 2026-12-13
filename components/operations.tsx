@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, contactFullName, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
@@ -147,6 +147,34 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   </>;
 }
 
+const contactDateFormat = new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'long', year: 'numeric' });
+const datedSurname = /^(SR Guest|RHS) \d{1,2} [A-Za-z]+ \d{4}$/;
+
+function surnameValue(form: FormData, field: string, previous?: string | null) {
+  const choice = fieldValue(form, field);
+  if (choice !== 'SR Guest' && choice !== 'RHS') {
+    const custom = fieldValue(form, field + '-custom');
+    return custom || (previous == null ? undefined : '');
+  }
+  return previous && datedSurname.exec(previous)?.[1] === choice ? previous : choice + ' ' + contactDateFormat.format(new Date());
+}
+
+function SurnameFields({ field, surname, newContact }: { field: string; surname?: string | null; newContact: boolean }) {
+  const initial = datedSurname.exec(surname ?? '')?.[1] ?? (newContact ? 'SR Guest' : 'custom');
+  const [choice, setChoice] = useState(initial);
+  const date = contactDateFormat.format(new Date());
+  return <>
+    <Field label="Surname"><select name={field} defaultValue={initial} data-initial-value={initial} onChange={event => setChoice(event.target.value)}>
+      <option value="SR Guest">{initial === 'SR Guest' && surname ? surname : 'SR Guest ' + date}</option>
+      <option value="RHS">{initial === 'RHS' && surname ? surname : 'RHS ' + date}</option>
+      <option value="custom">Custom surname</option>
+    </select></Field>
+    <div hidden={choice !== 'custom'}>
+      <Field label="Enter surname (optional)"><input name={field + '-custom'} maxLength={120} defaultValue={initial === 'custom' ? surname ?? '' : ''} autoComplete="off" /></Field>
+    </div>
+  </>;
+}
+
 export function GuestEditor({ guest, guests, role, sync, save, close, preview = false }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean }) {
   const [companions, setCompanions] = useState(guest?.companions ?? []);
   const [dictating, setDictating] = useState(false);
@@ -192,11 +220,13 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     const syncPhones = [phone, ...syncing.map(item => indianPhoneDigits(item.phone))].filter(Boolean);
     if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
-      id: customerId.current ??= recordId('guest'), name, phone,
+      id: customerId.current ??= recordId('guest'), name, surname: surnameValue(form, 'surname', guest?.surname), phone,
       revision: guest?.revision, shared: form.has('shared'),
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
-      companions: companions.map(item => ({ id: item.id ?? recordId('companion'), name: item.name.trim(), phone: indianPhoneDigits(item.phone), googleMode: companionGoogleMode(item) })),
+      companions: companions.map((item, index) => ({ id: item.id ?? recordId('companion'), name: item.name.trim(),
+        surname: companionGoogleMode(item) === 'separate' ? surnameValue(form, 'companion-surname-' + index, item.surname) : item.surname ?? undefined,
+        phone: indianPhoneDigits(item.phone), googleMode: companionGoogleMode(item) })),
       assigned: guest?.assigned ?? role,
       sync: syncPhones.length ? 'Sync pending' : 'No phone',
     };
@@ -204,7 +234,8 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     try { return await save(saved); }
     finally { saving.current = false; }
   }}>
-    <Field label="Name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
+    <Field label="First name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
+    <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} />
     <Field label="Mobile number"><input name="phone" type="tel" maxLength={24} placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
     <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />
@@ -215,13 +246,17 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
         return <fieldset className="companion-row" key={item.id ?? index}>
           <legend className="sr-only">Additional contact {index + 1}</legend>
           <div className="companion">
-            <input aria-label={'Contact ' + (index + 1) + ' name'} maxLength={120} placeholder="Name" value={item.name} onChange={event => change({ name: event.target.value })} />
+            <input aria-label={'Contact ' + (index + 1) + ' name'} maxLength={120} placeholder={companionGoogleMode(item) === 'separate' ? 'First name' : 'Name'} value={item.name} onChange={event => change({ name: event.target.value })} />
             <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" maxLength={24} placeholder="Mobile" value={item.phone} onChange={event => change({ phone: event.target.value })} />
             <button type="button" className="text-button" aria-label={'Remove contact ' + (index + 1)} onClick={() => setCompanions(current => current.filter((_, i) => i !== index))}>Remove</button>
           </div>
           <Field label="Save to Google"><select value={companionGoogleMode(item)} onChange={event => change({ googleMode: event.target.value as 'grouped' | 'separate' | 'none' })}>
             <option value="grouped">Under this customer</option><option value="separate">As a separate contact</option><option value="none">Keep in Sweet Rascal only</option>
           </select></Field>
+          <div hidden={companionGoogleMode(item) !== 'separate'}>
+            <SurnameFields field={'companion-surname-' + index} surname={item.surname}
+              newContact={!guest?.companions.some(person => person.id === item.id && companionGoogleMode(person) === 'separate')} />
+          </div>
         </fieldset>;
       })}
     </div>
@@ -240,6 +275,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
 
 function hasCustomerFormEdits(form: HTMLFormElement | null) {
   return form && Array.from(form.elements).some(field => {
+    if (field instanceof HTMLSelectElement && field.name && field.dataset.initialValue !== undefined) return field.value !== field.dataset.initialValue;
     if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.name) return false;
     return field instanceof HTMLInputElement && field.type === 'checkbox' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue;
   });
@@ -249,12 +285,12 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
   const contactStatus = (guest: Guest) => isSampleGuest(guest.id) ? 'Sample' : guest.sync;
   if (selected) {
     const visits = previousBills ? [] : data.bills.filter(bill => bill.order.guestId === selected.id);
-    return <><Title title={selected.name} subtitle={selected.phone ? '+91 ' + selected.phone : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button><button className="btn primary" onClick={() => edit(selected)}>Edit customer</button></>} />
+    return <><Title title={contactFullName(selected)} subtitle={selected.phone ? '+91 ' + selected.phone : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button><button className="btn primary" onClick={() => edit(selected)}>Edit customer</button></>} />
       <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? '+91 ' + selected.phone : 'No mobile number'}</p><Status status={contactStatus(selected)} />{selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
         <h3>Phone contact note</h3><p>{selected.contactNote || 'No contact note added.'}</p></section>
         <section className="panel profile-card"><Users size={24} /><h2>Additional contacts</h2>
           {selected.companions.length ? selected.companions.map((item, index) => <div key={item.id ?? index} className="additional-contact-detail">
-            <p><b>{item.name}</b> · +91 {item.phone}</p>
+            <p><b>{companionGoogleMode(item) === 'separate' ? contactFullName(item) : item.name}</b> · +91 {item.phone}</p>
             <small>{companionGoogleMode(item) === 'grouped' ? 'Google destination · under ' + selected.name :
               companionGoogleMode(item) === 'separate' ? 'Google destination · separate contact' : 'Saved in Sweet Rascal only'}</small>
           </div>) : <p>No additional contacts.</p>}
@@ -267,12 +303,12 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
     </>;
   }
   return <><Title title="Customers" subtitle="Find guests, contact details and previous visits." action={<button className="btn primary" onClick={add}><Plus size={17} /> Add customer</button>} />
-    <DataTable rows={data.guests} search={guest => [guest.name, guest.phone, ...guest.companions.flatMap(item => [item.name, item.phone])].join(' ')} placeholder="Search name or mobile…"
-      mobileCard={guest => <TicketCard reference={guest.phone ? '+91 ' + guest.phone : 'No mobile number'} guest={guest.name}
+    <DataTable rows={data.guests} search={guest => [contactFullName(guest), guest.phone, ...guest.companions.flatMap(item => [contactFullName(item), item.phone])].join(' ')} placeholder="Search name or mobile…"
+      mobileCard={guest => <TicketCard reference={guest.phone ? '+91 ' + guest.phone : 'No mobile number'} guest={contactFullName(guest)}
         context={data.bills.filter(bill => bill.order.guestId === guest.id).length + ' recorded bills'} status={<Status status={contactStatus(guest)} />}
-        action="View customer" actionLabel={'View customer ' + guest.name} onOpen={() => select(guest)} />}
+        action="View customer" actionLabel={'View customer ' + contactFullName(guest)} onOpen={() => select(guest)} />}
       columns={[
-        { label: 'Customer', render: guest => <button className="text-button" onClick={() => select(guest)}>{guest.name}<ChevronRight size={15} /></button>, sort: guest => guest.name },
+        { label: 'Customer', render: guest => <button className="text-button" onClick={() => select(guest)}>{contactFullName(guest)}<ChevronRight size={15} /></button>, sort: contactFullName },
         { label: 'Mobile', render: guest => guest.phone ? '+91 ' + guest.phone : '—' },
         { label: 'Contact sync', render: guest => <Status status={contactStatus(guest)} /> },
         { label: 'Bills', numeric: true, render: guest => data.bills.filter(bill => bill.order.guestId === guest.id).length },

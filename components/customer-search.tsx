@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import type { Guest } from '../lib/demo';
+import { contactFullName, type Guest } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 
 export function CustomerSearch({ guests, connected, selected, onSelect, emptyMessage = 'No matches. Enter guest details below or add a customer.' }: {
@@ -24,7 +24,7 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
     const timer = setTimeout(async () => {
       try {
         const result = connected ? await workspaceRequest('customers?picker=1&q=' + encodeURIComponent(text)) :
-          { items: guests.filter(guest => guest.name.toLowerCase().startsWith(text.toLowerCase()) || guest.phone.startsWith(text)).slice(0, 10) };
+          { items: guests.filter(guest => contactFullName(guest).toLowerCase().startsWith(text.toLowerCase()) || guest.phone.startsWith(text)).slice(0, 10) };
         if (activeRequest) setItems(result.items);
       } catch (error) {
         if (activeRequest) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
@@ -51,7 +51,7 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
       }} /></div>
     {open && <div className="customer-results"><ul id={id + '-results'} role="listbox" aria-label="Matching customers">
       {items.map((guest, index) => <li key={guest.id} id={id + '-option-' + index} role="option" aria-selected={active === index} onMouseDown={event => event.preventDefault()}>
-        <button type="button" onClick={() => choose(guest)}><strong>{guest.name}</strong><small>{guest.phone || 'No phone'}</small></button>
+        <button type="button" onClick={() => choose(guest)}><strong>{contactFullName(guest)}</strong><small>{guest.phone || 'No phone'}</small></button>
       </li>)}
     </ul><p className={error ? 'error' : 'hint'} role="status">{error || (query.trim().length < 2 ? 'Type at least 2 characters.' : loading ? 'Searching…' : items.length ? 'Choose a customer, or type more to narrow the search.' : emptyMessage)}</p></div>}
   </div>;

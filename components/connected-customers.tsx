@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
-import { rupees, shortDate, type Guest } from '../lib/demo';
+import { contactFullName, rupees, shortDate, type Guest } from '../lib/demo';
 import type { HistoryRow } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
 import { DataTable, Empty, Title } from './ui';
@@ -20,7 +20,7 @@ export function ConnectedCustomerBills({ customerId, onBill }: { customerId: str
       if (!active) return;
       workspaceRequest('customer-bills/' + encodeURIComponent(customerId))
         .then(({ items }) => { if (active) setResult({ items }); })
-        .catch(error => { if (active) setResult({ error: error instanceof Error ? error.message : 'Could not load customer bills.' }); });
+        .catch(error => { if (active) setResult({ error: customerRequestMessage(error, 'Could not load customer bills. Please try again.') }); });
     });
     return () => { active = false; };
   }, [customerId, retry]);
@@ -40,6 +40,10 @@ export function ConnectedCustomerBills({ customerId, onBill }: { customerId: str
 }
 
 type CustomerPage = { items: Guest[]; total: number; page: number; pageCount: number; pageSize: number };
+
+function customerRequestMessage(error: unknown, fallback: string) {
+  return error instanceof Error && error.name !== 'AbortError' ? error.message : fallback;
+}
 
 function CustomerPagination({ data, page, change }: { data: CustomerPage; page: number; change: (page: number) => void }) {
   const pages = [...new Set([1, page - 1, page, page + 1, data.pageCount])].filter(value => value >= 1 && value <= data.pageCount);
@@ -72,7 +76,7 @@ export function ConnectedCustomers({ refresh, add, select, canExport }: { refres
   const [last, setLast] = useState<{ query: string; data: CustomerPage }>();
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState<string>();
-  const openRequest = useRef<AbortController | null>(null);
+  const openRequest = useRef(0);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const key = JSON.stringify([trimmed, requested, refresh, retry]);
@@ -82,15 +86,14 @@ export function ConnectedCustomers({ refresh, add, select, canExport }: { refres
   const page = loading && data ? Math.min(requested, data.pageCount || 1) : data?.page ?? requested;
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
     const timer = setTimeout(() => {
-      workspaceRequest('customers?' + new URLSearchParams({ q: trimmed, page: String(requested) }), { signal: controller.signal })
+      workspaceRequest('customers?' + new URLSearchParams({ q: trimmed, page: String(requested) }))
         .then((data: CustomerPage) => { if (active) { setLast({ query: trimmed, data }); setResult({ key }); } })
-        .catch(error => { if (active) setResult({ key, error: error instanceof Error ? error.message : 'Could not load customers.' }); });
+        .catch(error => { if (active) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
     }, trimmed && requested === 1 ? 250 : 0);
-    return () => { active = false; clearTimeout(timer); if (!controller.signal.aborted) controller.abort(); };
+    return () => { active = false; clearTimeout(timer); };
   }, [trimmed, requested, key]);
-  useEffect(() => () => { openRequest.current?.abort(); openRequest.current = null; }, []);
+  useEffect(() => () => { openRequest.current += 1; }, []);
   function navigate(nextQuery: string, nextPage: number, replace = false) {
     const url = new URL(window.location.href);
     if (nextQuery) url.searchParams.set('q', nextQuery); else url.searchParams.delete('q');
@@ -99,17 +102,15 @@ export function ConnectedCustomers({ refresh, add, select, canExport }: { refres
     if (replace) window.history.replaceState(null, '', url); else window.history.pushState(null, '', url);
   }
   async function open(guest: Guest) {
-    openRequest.current?.abort();
-    const controller = new AbortController();
-    openRequest.current = controller;
+    const request = ++openRequest.current;
     setOpening(guest.id); setOpenError('');
     try {
-      const { customer } = await workspaceRequest('customers/' + encodeURIComponent(guest.id), { signal: controller.signal });
-      if (!controller.signal.aborted) select(customer);
+      const { customer } = await workspaceRequest('customers/' + encodeURIComponent(guest.id));
+      if (openRequest.current === request) select(customer);
     } catch (error) {
-      if (!controller.signal.aborted) setOpenError(error instanceof Error ? error.message : 'Could not open customer.');
+      if (openRequest.current === request) setOpenError(customerRequestMessage(error, 'Could not open customer. Please try again.'));
     } finally {
-      if (openRequest.current === controller) { openRequest.current = null; setOpening(undefined); }
+      if (openRequest.current === request) setOpening(undefined);
     }
   }
   async function download(format: 'xlsx' | 'csv') {
@@ -137,9 +138,9 @@ export function ConnectedCustomers({ refresh, add, select, canExport }: { refres
       {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div> :
         loading ? <WorkspaceSkeleton label="Loading customers…" layout="cards" /> : data?.items.length ? <div className="customer-directory-grid">{data.items.map(guest =>
           <article className="customer-list-card" key={guest.id}>
-            <div className="customer-card-main"><h2>{guest.name}</h2><p>{guest.phone ? '+91 ' + guest.phone : 'No mobile number'}</p></div>
+            <div className="customer-card-main"><h2>{contactFullName(guest)}</h2><p>{guest.phone ? '+91 ' + guest.phone : 'No mobile number'}</p></div>
             {guest.sync !== 'No phone' && <Status status={guest.sync} />}
-            <button type="button" className="btn secondary compact" aria-label={'View customer ' + guest.name}
+            <button type="button" className="btn secondary compact" aria-label={'View customer ' + contactFullName(guest)}
               disabled={opening === guest.id} onClick={() => void open(guest)}>{opening === guest.id ? 'Opening…' : 'View customer'}<ArrowRight size={15} aria-hidden="true" /></button>
           </article>)}</div> : <Empty title={trimmed ? 'No matching customers' : 'No customers yet'} detail={trimmed ? 'Try a different name or mobile number.' : 'Add a customer to start your directory.'} />}
       </div>

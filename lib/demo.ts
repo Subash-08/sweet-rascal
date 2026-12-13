@@ -28,16 +28,18 @@ export type Payment = { amount: number; method: Method; date: string };
 export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: 'Non-veg' | 'Egg' | 'Veg'; description: string };
 export type Line = { id: string; name: string; price: number; quantity: number; note?: string; priceReason?: string; servedQuantity?: number };
 export const contactNoteMaxLength = 3000;
-export type Guest = { id: string; name: string; phone: string; notes: string; contactNote?: string; companions: {id?: string; name: string; phone: string; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; shared?: boolean };
+export type Guest = { id: string; name: string; surname?: string | null; phone: string; notes: string; contactNote?: string; companions: {id?: string; name: string; surname?: string | null; phone: string; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; shared?: boolean };
+export const contactFullName = ({ name, surname }: { name: string; surname?: string | null }) =>
+  surname ? name + ' ' + surname : name;
 export function companionGoogleMode(companion: Guest['companions'][number]) {
   return companion.googleMode ?? (companion.saveToGoogle ? 'separate' : 'none');
 }
-export function googleContactsForGuest(guest: Pick<Guest, 'id' | 'name' | 'phone' | 'contactNote'> & { companions: readonly Guest['companions'][number][] }) {
+export function googleContactsForGuest(guest: Pick<Guest, 'id' | 'name' | 'surname' | 'phone' | 'contactNote'> & { companions: readonly Guest['companions'][number][] }) {
   return [
-    ...(guest.phone ? [{ id: guest.id, name: guest.name, phone: guest.phone, note: guest.contactNote ?? '',
+    ...(guest.phone ? [{ id: guest.id, name: guest.name, surname: guest.surname ?? undefined, phone: guest.phone, note: guest.contactNote ?? '',
       additionalPhones: guest.companions.filter(person => companionGoogleMode(person) === 'grouped').map(({ name, phone }) => ({ name, phone })) }] : []),
     ...guest.companions.flatMap(person => companionGoogleMode(person) === 'separate' && person.id
-      ? [{ id: person.id, name: person.name, phone: person.phone, note: '', additionalPhones: [] }] : []),
+      ? [{ id: person.id, name: person.name, surname: person.surname ?? undefined, phone: person.phone, note: '', additionalPhones: [] }] : []),
   ];
 }
 export type Table = { id: string; name: string; seats: number; area: string };
