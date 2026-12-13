@@ -7,11 +7,11 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { pageAtPath, pagePaths } from '../lib/routes';
 import { parseIndianPhone } from '../lib/indian-phone';
 import { WorkspaceContentContext } from './workspace-content';
-import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, CreditCard, Ellipsis, FileText, History, LayoutDashboard, LayoutGrid, LogOut, Plus, ReceiptText, RefreshCw, Search, Settings2, ShieldCheck, UserRound, Users, Utensils, X } from 'lucide-react';
+import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Wallet, Ellipsis, FileText, History, LayoutDashboard, LayoutGrid, LogOut, Plus, ReceiptText, RefreshCw, Search, Settings2, ShieldCheck, UserRound, Users, Utensils, X } from 'lucide-react';
 import { HeartMark } from './heart-mark';
 import { BedDouble } from 'lucide-react';
 import { CustomerSearch } from './customer-search';
-import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, defaultStaffDiscountLimit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
+import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, mealSessionAt, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
 import { Brand, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { Checkout, OrderEditor } from './billing';
 import { BillPreview } from './invoice';
@@ -24,7 +24,7 @@ import { Customers, Dining, GuestEditor, Menu, Orders, Payments, Settings, Staff
 import { ConnectedCustomerBills, ConnectedCustomers } from './connected-customers';
 import { ConnectedTeam } from './connected-team';
 import { workspaceRequest, type ConnectedWorkspace } from '../lib/workspace-client';
-import { hasPendingPayment, submitPayment } from '../lib/payment-retry';
+import { hasPendingPayment, hasPendingRefund, submitPayment, submitRefund } from '../lib/payment-retry';
 import { RefundDialog } from './refund-dialog';
 import { ConnectedHistory } from './connected-history';
 import { ConnectedOverview } from './connected-overview';
@@ -38,7 +38,7 @@ const navigation = [
   { label: 'MANAGE', pages: ['Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings'] },
 ] as { label: string; pages: Page[] }[];
 const icons = {
-  Overview: LayoutDashboard, 'Dining tables': LayoutGrid, Orders: ClipboardList, 'Billing desk': ReceiptText, Activity: History, Bills: FileText, Payments: CreditCard,
+  Overview: LayoutDashboard, 'Dining tables': LayoutGrid, Orders: ClipboardList, 'Billing desk': ReceiptText, Activity: History, Bills: FileText, Payments: Wallet,
   Customers: Users, Menu: Utensils, Reports: BarChart3, 'Staff & access': ShieldCheck, Settings: Settings2, 'My profile': UserRound, 'Room guest food': BedDouble,
 };
 const quickPages = ['Dining tables', 'Orders', 'Billing desk', 'Bills'] as const;
@@ -53,6 +53,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const searchParams = useSearchParams();
   const page = pageAtPath(pathname);
   const previousPath = useRef(pathname);
+  const previousHref = useRef(pathname + '?' + searchParams.toString());
   const internalNavigation = useRef(false);
   const [database, update] = useState<Database>(() => connected ? {
     ...connected.operations, business: connected.business, guests: [],
@@ -91,7 +92,13 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const [readVersion, setReadVersion] = useState(0);
   const [billRetry, setBillRetry] = useState(0);
   const [billLoad, setBillLoad] = useState<{ id: string; error?: string; loaded?: boolean }>();
+  const [billingRetry, setBillingRetry] = useState(0);
+  const [billingLoad, setBillingLoad] = useState<{ id: string; error: string; billId?: string; closed?: boolean }>();
   const selectedBillId = connected && allowed.includes(page) ? searchParams.get('bill') : null;
+  const isConnected = Boolean(connected);
+  const billingOrderId = page === 'Billing desk' && allowed.includes(page) ? searchParams.get('order') : null;
+  const billingEditorOpen = detail?.kind === 'order' && detail.order.id === billingOrderId;
+  const sampleBillingOrder = connected || !billingOrderId ? undefined : data.orders.find(order => order.id === billingOrderId);
   const readingBill = useRef(false);
   readingBill.current = Boolean(selectedBillId);
   const historyRequest = useRef<AbortController | null>(null);
@@ -259,11 +266,41 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     return () => window.removeEventListener('hashchange', migrate);
   }, [router]);
   useEffect(() => {
-    if (previousPath.current === pathname) return;
+    const billingOrderChanged = pathname === pagePaths['Billing desk'] &&
+      new URLSearchParams(previousHref.current.split('?')[1]).get('order') !== billingOrderId;
+    if (previousPath.current === pathname && !billingOrderChanged) {
+      previousHref.current = locationKey;
+      return;
+    }
+    if (!internalNavigation.current && editorChanged.current) {
+      pendingNavigation.current = () => router.push(locationKey);
+      setSearch(false);
+      setDrawer(false);
+      setConfirmation('leave');
+      router.replace(previousHref.current, { scroll: false });
+      return;
+    }
     if (!internalNavigation.current) { setDetail(undefined); setCheckout(undefined); setDrawer(false); editorChanged.current = false; }
     internalNavigation.current = false;
     previousPath.current = pathname;
-  }, [pathname]);
+    previousHref.current = locationKey;
+  }, [pathname, locationKey, billingOrderId, router]);
+  useEffect(() => {
+    if (!isConnected || !billingOrderId || billingEditorOpen || editorChanged.current) return;
+    let active = true;
+    workspaceRequest('order?' + new URLSearchParams({ id: billingOrderId })).then(({ order, billId }) => {
+      if (!active) return;
+      if (billId || !activeOrder(order) || order.kind === 'Room guest food') {
+        setBillingLoad({ id: billingOrderId, billId, closed: true, error: billId ? 'This order has already been billed.' : 'This order is unavailable at the billing desk.' });
+        return;
+      }
+      setBillingLoad(undefined);
+      setDetail({ kind: 'order', order });
+    }).catch((error: unknown) => {
+      if (active) setBillingLoad({ id: billingOrderId, error: error instanceof Error ? error.message : 'Could not open this order.' });
+    });
+    return () => { active = false; };
+  }, [isConnected, billingOrderId, billingEditorOpen, billingRetry]);
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(''), 3600);
@@ -280,7 +317,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function go(next: Page) {
     if (!allowed.includes(next)) return;
     historyRequest.current?.abort();
-    internalNavigation.current = pathname !== pagePaths[next];
+    internalNavigation.current = pathname !== pagePaths[next] || Boolean(billingOrderId);
     router.push(pagePaths[next]);
     setDetail(undefined); setDrawer(false); setSearch(false);
     editorChanged.current = false;
@@ -310,6 +347,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function protectNavigation(action: () => void) {
     if (!editorChanged.current) { action(); return; }
     pendingNavigation.current = action;
+    setSearch(false);
     setDrawer(false);
     setConfirmation('leave');
   }
@@ -327,10 +365,11 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function startOrder(table = '', kind: Visit['kind'] = 'Dine-in', phone = false) {
     if (!table && kind === 'Dine-in' && !phone) { setStartOptions(true); return; }
     newOrderId.current = crypto.randomUUID();
-    const order = { ...emptyVisit(role, table), taxRate: database.business.taxRate, roundToRupee: true, kind, date: serviceDay(), time: localTime(), status: 'Draft' as const, staffId: currentActor?.id,
+    const time = localTime();
+    const order = { ...emptyVisit(role, table), taxRate: database.business.taxRate, roundToRupee: true, kind, date: serviceDay(), time, status: 'Draft' as const, staffId: currentActor?.id,
       source: phone ? 'Phone pre-order' as const : 'Walk-in' as const,
-      covers: kind === 'Parcel' ? 0 : Math.min(2, database.tables.find(item => item.id === table)?.seats ?? 2),
-      seatedAt: table && !phone ? localTime() : '' };
+      covers: 0, session: mealSessionAt(time) ?? 'Lunch',
+      seatedAt: table && !phone ? time : '' };
     go('Orders'); setDetail({ kind: 'order', order }); setStartOptions(false);
   }
   function openOrder(order: Visit, atDesk = false) {
@@ -344,7 +383,16 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       return;
     }
     if (!activeOrder(order)) return;
-    go(atDesk ? 'Billing desk' : 'Orders');
+    if (atDesk) {
+      if (!allowed.includes('Billing desk')) return;
+      historyRequest.current?.abort();
+      internalNavigation.current = pathname !== pagePaths['Billing desk'] || billingOrderId !== order.id;
+      router.push(pagePaths['Billing desk'] + '?' + new URLSearchParams({ order: order.id }));
+      setBillingLoad(undefined);
+      setCheckout(undefined); setDrawer(false); setSearch(false);
+      editorChanged.current = false;
+      window.scrollTo({ top: 0 });
+    } else go('Orders');
     setDetail({ kind: 'order', order: { ...order } });
   }
   function viewBill(bill: Bill) {
@@ -466,7 +514,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     if (error) return error;
     const labels = { taken: 'Order taken', served: updated.kind === 'Parcel' ? 'Packed for pickup' : 'Food served', left: updated.kind === 'Parcel' ? 'Parcel collected' : 'Guest left', ready: 'Sent to billing desk', draft: 'Draft saved' };
     const saved = await record(updated, labels[action], action === 'left' ? 'unpaid' : 'save');
-    if (action === 'ready') go('Billing desk');
+    if (action === 'ready') openOrder(saved, true);
     else if (action === 'draft') go(page === 'Billing desk' ? 'Billing desk' : 'Orders');
     else setDetail({ kind: 'order', order: saved });
     setMessage(labels[action] + '.');
@@ -499,9 +547,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     setDetail({ kind: 'order', order: saved });
     return saved.payments ?? [];
   }
-  async function changeDiscount(input?: Pick<Discount, 'kind' | 'value' | 'reason'>, approve = false) {
+  async function changeDiscount(input?: Pick<Discount, 'kind' | 'value' | 'reason'>) {
     if (!checkout) return 'Open checkout first.';
-    if (approve && role !== 'Owner') return 'Only the owner can approve this discount.';
+    if (role !== 'Owner') return 'Only the Owner can add, change or remove a discount.';
     const { subtotal } = totals(checkout.items, database.business.taxRate);
     let discount: Discount | undefined;
     if (input) {
@@ -509,15 +557,12 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       const saving = discountAmount(input, subtotal);
       if (!reason || !Number.isFinite(input.value) || input.value <= 0 || saving < 1 || saving > subtotal
         || (input.kind === 'percent' && input.value > 100)) return 'Enter a reason and a discount greater than zero and no higher than the subtotal.';
-      if (approve && (!checkout.discount?.pending || checkout.discount.subtotal !== subtotal)) return 'Review the discount against the current dish prices and submit it again.';
-      const limit = database.business.staffDiscountLimit ?? defaultStaffDiscountLimit;
-      const needsApproval = saving * 100 > subtotal * limit;
-      discount = { ...input, reason, subtotal, pending: needsApproval && role !== 'Owner', approver: needsApproval && role === 'Owner' ? userName : undefined };
+      discount = { ...input, reason, subtotal, pending: false, approver: userName };
       if (payable({ ...checkout, discount: { ...discount, pending: false } }, database.business.taxRate) < (checkout.advance?.amount ?? 0) + sumPayments(checkout.payments ?? [])) {
         return 'Correct recorded payments or the advance before applying this discount.';
       }
     }
-    const saved = await record({ ...checkout, discount }, discount ? (discount.pending ? 'Discount requested' : discount.approver ? 'Discount approved' : 'Discount applied') + ' · ₹' + (discountAmount(discount, subtotal) / 100).toFixed(2) + ' · ' + discount.reason : 'Discount removed');
+    const saved = await record({ ...checkout, discount }, discount ? 'Discount applied · ₹' + (discountAmount(discount, subtotal) / 100).toFixed(2) + ' · ' + discount.reason : 'Discount removed');
     setCheckout(saved);
     setDetail({ kind: 'order', order: saved });
   }
@@ -532,7 +577,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     setCheckout(saved);
     setDetail({ kind: 'order', order: saved });
   }
-  async function completeBill(payments: Payment[]) {
+  async function completeBill(payments: Payment[], gstReviewReason?: string | null) {
     if (!checkout || issueLock.current) return 'The bill has already been processed.';
     const error = visitError(checkout, true);
     if (error) return error;
@@ -541,7 +586,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     issueLock.current = true;
     if (connected) {
       try {
-        const result = await requestMutation('orders', { type: 'issue', order: { ...checkout, payments }, action: 'Checkout completed' });
+        const result = await requestMutation('orders', { type: 'issue', order: { ...checkout, payments }, gstReviewReason, action: 'Checkout completed' });
         const bill = result.bill as Bill;
         update(state => ({ ...state, orders: putOrder(state, result.order), bills: [bill, ...state.bills.filter(item => item.id !== bill.id)] }));
         setCheckout(undefined); viewBill(bill); setMessage('Bill ' + bill.id + ' issued.');
@@ -552,7 +597,12 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     const now = new Date().toISOString();
     const customer = database.guests.find(guest => guest.id === checkout.guestId);
     const order: Visit = { ...checkout, guestPhone: checkout.guestPhone || customer?.phone, payments, status: 'Billed', takenAt: checkout.takenAt ?? now, updatedAt: now, events: [...(checkout.events ?? []), event('Bill issued', id)] };
-    const bill: Bill = { id, order, date: serviceDay(), time: localTime(), payments, taxRate: order.taxRate ?? database.business.taxRate, business: { ...database.business }, tableName: order.table ? tableName(database, order.table) : undefined };
+    if (order.kind === 'Dine-in' && !order.guestLeftAt) {
+      order.guestLeftAt = now;
+      order.events!.push(event('Guest departure recorded at checkout'));
+    }
+    const bill: Bill = { id, order, date: serviceDay(), time: localTime(), payments, taxRate: order.taxRate ?? database.business.taxRate, business: { ...database.business }, tableName: order.table ? tableName(database, order.table) : undefined,
+      ...(gstReviewReason !== undefined && { gstReview: gstReviewReason === null ? null : { at: now, by: userName, reason: gstReviewReason.trim() } }) };
     update(state => ({ ...state, orders: putOrder(state, order), bills: [bill, ...state.bills] }));
     setCheckout(undefined); viewBill(bill); setMessage('Bill ' + id + ' issued.');
   }
@@ -622,17 +672,22 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     }
     update(state => ({ ...state, guests: state.guests.some(item => item.id === guest.id) ? state.guests.map(item => item.id === guest.id ? guest : item) : [guest, ...state.guests] }));
     if (guestEditor?.linkBilled) setCustomerLink(current => current ? { ...current, guest } : current);
-    else if (guestEditor?.inOrder && detail?.kind === 'order') setDetail({ kind: 'order', order: { ...detail.order, guestId: guest.id, guest: guest.name, guestPhone: guest.phone, guestDetails: 'Collected' } });
-    else selectGuest(guest);
+    else if (guestEditor?.inOrder) {
+      if (!guestEditor.guest && detail?.kind === 'order') {
+        editorChanged.current = true;
+        setDetail({ kind: 'order', order: { ...detail.order, guestId: guest.id, guest: guest.name, guestPhone: guest.phone, guestDetails: 'Collected' } });
+      }
+    } else selectGuest(guest);
     setGuestEditor(undefined);
     if (isSampleGuest(guest.id)) { setMessage('Sample customer saved. Add a new customer to test Google sync.'); return; }
     setMessage(guest.sync === 'Sync pending' ? 'Customer saved. Contact sync pending.' : 'Customer saved.');
     if (guest.sync === 'Sync pending' && database.business.contactSync) syncGuest(guest);
     else syncAttempts.current.set(guest.id, (syncAttempts.current.get(guest.id) ?? 0) + 1);
   }
-  const order = detail?.kind === 'order' ? detail.order : undefined;
+  const order = detail?.kind === 'order' && (!billingOrderId || billingEditorOpen) ? detail.order
+    : sampleBillingOrder && activeOrder(sampleBillingOrder) && sampleBillingOrder.kind !== 'Room guest food' ? sampleBillingOrder : undefined;
   const latestOrder = order?.id ? data.orders.find(item => item.id === order.id) : undefined;
-  const orderChangedElsewhere = Boolean(connected && order?.id && latestOrder?.revision !== order.revision);
+  const orderChangedElsewhere = Boolean(connected && order && latestOrder && (latestOrder.revision ?? 0) > (order.revision ?? 0));
   const bill = connected ? data.bills.find(item => item.id === selectedBillId) : detail?.kind === 'bill' ? data.bills.find(item => item.id === detail.id) : undefined;
   const guest = detail?.kind === 'guest' ? data.guests.find(item => item.id === detail.id) : undefined;
   const actors = database.staff.filter(staff => staff.role === role && staff.active);
@@ -647,15 +702,34 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function rememberCustomer(guest: Guest) {
     update(state => ({ ...state, guests: [...state.guests.filter(item => item.id !== guest.id), guest] }));
   }
+  async function editGuest(guestId: string, inOrder = false) {
+    const location = historyLocation.current;
+    try {
+      const guest: Guest | undefined = connected ? (await workspaceRequest('customers/' + encodeURIComponent(guestId))).customer
+        : database.guests.find(item => item.id === guestId);
+      if (!guest || location !== historyLocation.current) return;
+      rememberCustomer(guest);
+      setGuestEditor({ guest, inOrder });
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load customer.'); }
+  }
 
   let body;
   if (selectedBillId && (billLoad?.id !== selectedBillId || !billLoad.loaded || !bill)) body = <section className="panel ch-state">
     {billLoad?.id === selectedBillId && billLoad.error ? <><p className="error" role="alert">{billLoad.error}</p><button className="btn primary" onClick={() => setBillRetry(value => value + 1)}>Retry bill</button></> : <p role="status">Loading bill…</p>}
     <button className="btn secondary" onClick={closeBill}>Back to {page === 'Menu' ? 'Food & pricing' : page.toLowerCase()}</button>
   </section>;
+  else if (billingOrderId && !order) {
+    const failure = billingLoad?.id === billingOrderId ? billingLoad : undefined;
+    body = <section className="panel ch-state">
+      {failure || !connected ? <p className="error" role="alert">{failure?.error ?? 'This order is unavailable at the billing desk.'}</p> : <p role="status">Loading order…</p>}
+      {failure?.billId && <button className="btn primary" onClick={() => viewBillId(failure.billId!)}>Open issued bill</button>}
+      {failure && !failure.closed && <button className="btn primary" onClick={() => { setBillingLoad(undefined); setBillingRetry(value => value + 1); }}>Retry order</button>}
+      <button className="btn secondary" onClick={() => go('Billing desk')}>Back to billing desk</button>
+    </section>;
+  }
   else if (order && (page === 'Orders' || page === 'Billing desk')) body = <>
     {orderChangedElsewhere && <p className="workspace-stage" role="status">This order changed on another device. Your edits are still here. Return to the order list and reopen it to get the latest version.</p>}
-    <OrderEditor key={order.id || 'new'} order={order} connected={Boolean(connected)} rememberCustomer={rememberCustomer} update={value => { editorChanged.current = true; setDetail({ kind: 'order', order: value }); }} data={data} atBillingDesk={page === 'Billing desk'} staff={data.staff.filter(member => member.active)} onProgress={safely(progress)} cancel={() => protectNavigation(() => go(page === 'Billing desk' ? 'Billing desk' : 'Orders'))} save={safely(saveOrder)} checkout={safely(startCheckout)} addGuest={() => setGuestEditor({ inOrder: true })} />
+    <OrderEditor key={order.id || 'new'} order={order} connected={Boolean(connected)} rememberCustomer={rememberCustomer} update={value => { editorChanged.current = true; setDetail({ kind: 'order', order: value }); }} data={data} atBillingDesk={page === 'Billing desk'} staff={data.staff.filter(member => member.active)} onProgress={safely(progress)} cancel={() => protectNavigation(() => go(page === 'Billing desk' ? 'Billing desk' : 'Orders'))} save={safely(saveOrder)} checkout={safely(startCheckout)} addGuest={() => setGuestEditor({ inOrder: true })} editGuest={() => void editGuest(order.guestId, true)} />
     {order.id && <button className="btn secondary order-admin" onClick={() => setConfirmation('cancel')}>Cancel saved order</button>}
   </>;
   else if (bill && (page === 'Bills' || Boolean(selectedBillId))) {
@@ -663,7 +737,8 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     const awaitingDeparture = visit?.kind !== 'Room guest food' && visit?.status === 'Billed' && visit.takenAt && !visit.guestLeftAt;
     body = <BillPreview key={bill.id} bill={bill} refunds={data.refunds} table={bill.tableName ?? (bill.order.table ? tableName(database, bill.order.table) : '')}
       linkedCustomer={visit?.guestId ? { id: visit.guestId, name: visit.guest, phone: visit.guestPhone ?? '' } : undefined}
-      close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={role === 'Owner'} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && role === 'Owner' ? async input => {
+      close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={role === 'Owner'}
+      refundPending={Boolean(connected && role === 'Owner' && hasPendingRefund(bill.id))} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && role === 'Owner' ? async input => {
       const result = await requestMutation('correct-bill', input);
       update(state => ({ ...state, bills: [...state.bills.filter(item => item.id !== result.bill.id), result.bill],
         orders: result.order ? putOrder(state, result.order) : state.orders,
@@ -688,13 +763,8 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     case 'Bills': body = connected ? <ConnectedHistory resource="bills" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <><Title title="Bills" subtitle={'Find, reprint and share issued restaurant bills.'} /><BillList bills={data.bills} refunds={data.refunds} view={viewBill} /></>; break;
     case 'Payments': body = connected ? <ConnectedHistory resource="payments" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Payments data={data} view={viewBill} />; break;
     case 'Customers': body = <>{connected && !guest ? <ConnectedCustomers refresh={customerRefresh} canExport={role === 'Owner'} add={() => setGuestEditor({})} select={value => { rememberCustomer(value); selectGuest(value); }} /> :
-      <Customers data={data} role={role} selected={guest} select={selectGuest} edit={async value => {
-        if (connected) {
-          try { value = (await workspaceRequest('customers/' + value.id)).customer; rememberCustomer(value); }
-          catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load customer.'); return; }
-        }
-        setGuestEditor({ guest: value });
-      }} add={() => setGuestEditor({})} viewBill={viewBill} retry={syncGuest}
+      <Customers data={data} role={role} selected={guest} select={selectGuest} edit={value => void editGuest(value.id)}
+        add={() => setGuestEditor({})} viewBill={viewBill} retry={syncGuest}
         previousBills={connected && guest ? <ConnectedCustomerBills key={guest.id} customerId={guest.id} onBill={viewBillId} /> : undefined} viewHistory={connected ? customer => {
         const today = serviceDay();
         router.push('/bills?' + new URLSearchParams({ customer: customer.id, from: role === 'Staff' ? today : today.slice(0, 8) + '01', to: today }));
@@ -763,18 +833,23 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
         <button type="button" className="btn secondary" onClick={() => setGuestEditor({ linkBilled: true })}>Add new customer</button>
       </Form>
     </Dialog>}
-    {checkout && <Checkout order={checkout} taxRate={database.business.taxRate} role={role} staffDiscountLimit={database.business.staffDiscountLimit ?? defaultStaffDiscountLimit} close={() => setCheckout(undefined)} complete={safely(completeBill)} onPayment={changePayment} connected={Boolean(connected)} onDiscountChange={safely(changeDiscount)} onLineChange={safely(changeCheckoutLine)} />}
-    {refundBill && <RefundDialog bill={refundBill} refunds={database.refunds ?? []} close={() => setRefundBill(undefined)} save={async input => {
+    {checkout && <Checkout order={checkout} taxRate={database.business.taxRate} role={role} close={() => setCheckout(undefined)} complete={safely(completeBill)} onPayment={changePayment} connected={Boolean(connected)} onDiscountChange={safely(changeDiscount)} onLineChange={safely(changeCheckoutLine)} />}
+    {refundBill && <RefundDialog bill={refundBill} refunds={database.refunds ?? []} connected={Boolean(connected)} close={() => setRefundBill(undefined)} save={async input => {
       if (refundLock.current || role !== 'Owner') return 'This refund cannot be recorded.';
       const original = database.bills.find(item => item.id === refundBill.id);
-      if (!original || original.voided) return 'Open an active bill to refund.';
+      if (!original || original.voided && input) return 'Open an active bill to refund.';
       if (connected) {
+        if (mutationLock.current) return 'Please wait for the current save to finish.';
+        mutationLock.current = true; mutationVersion.current += 1; setSaving(true);
         try {
-          const result = await requestMutation('refunds', { ...input, id: input.requestId ?? crypto.randomUUID(), billId: original.id });
+          const result = await submitRefund(original.id, input);
           update(state => ({ ...state, ...(result.order ? { orders: putOrder(state, result.order) } : {}), refunds: [...(state.refunds ?? []).filter(item => item.id !== result.refund.id), result.refund] }));
+          setReadVersion(value => value + 1);
           setRefundBill(undefined); setMessage('Refund recorded.'); return;
         } catch (error) { return error instanceof Error ? error.message : 'Could not save refund.'; }
+        finally { mutationLock.current = false; setSaving(false); }
       }
+      if (!input) return 'There is no pending refund to check.';
       const refunds = database.refunds ?? [];
       const previous = refunds.filter(item => item.billId === original.id);
       const remaining = refundableBalance(original, refundTotal(refunds, original.id));
@@ -818,10 +893,10 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       }}><p className="wide">{confirmation === 'void' ? 'The original bill stays in the list with a Voided status.' : confirmation === 'cancel' ? 'This releases the table and removes the order from active service.' : 'Any changes since your last save will be lost.'}</p>{confirmation !== 'leave' && <Field label="Reason" wide><textarea name="reason" required rows={2} /></Field>}</Form>
     </Dialog>}
     {search && <Dialog title="Search workspace" close={() => setSearch(false)}><SearchInput value={query} onChange={setQuery} placeholder="Find a page, order, bill or customer…" /><div className="search-results">
-      {searchPages.map(item => <button key={item} onClick={() => go(item)}>{item === 'Menu' ? 'Food & pricing' : item}<ChevronRight size={15} /></button>)}
-      {searchOrders.map(item => <button key={item.id} onClick={() => openOrder(item)}>{item.id} · {guestLabel(item)}<ChevronRight size={15} /></button>)}
-      {searchBills.map(item => <button key={item.id} onClick={() => viewBill(item)}>{item.id} · {guestLabel(item.order)}<ChevronRight size={15} /></button>)}
-      {searchGuests.map(item => <button key={item.id} onClick={() => selectGuest(item)}>{item.name}<ChevronRight size={15} /></button>)}
+      {searchPages.map(item => <button key={item} onClick={() => protectNavigation(() => go(item))}>{item === 'Menu' ? 'Food & pricing' : item}<ChevronRight size={15} /></button>)}
+      {searchOrders.map(item => <button key={item.id} onClick={() => { setSearch(false); protectNavigation(() => openOrder(item)); }}>{item.id} · {guestLabel(item)}<ChevronRight size={15} /></button>)}
+      {searchBills.map(item => <button key={item.id} onClick={() => { setSearch(false); protectNavigation(() => viewBill(item)); }}>{item.id} · {guestLabel(item.order)}<ChevronRight size={15} /></button>)}
+      {searchGuests.map(item => <button key={item.id} onClick={() => { setSearch(false); protectNavigation(() => selectGuest(item)); }}>{item.name}<ChevronRight size={15} /></button>)}
       {!searchPages.length && !searchOrders.length && !searchBills.length && !searchGuests.length && <Empty title="No matching results" />}
     </div></Dialog>}
     {startOptions && <Dialog title="Take order" close={() => setStartOptions(false)}><div className="order-entry-options">

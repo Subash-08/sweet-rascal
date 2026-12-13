@@ -265,6 +265,18 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 .correction-adjustment { margin-top: 16px; }
 .correction-adjustment-fields { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
 .correction-line { display: grid; grid-template-columns: minmax(0, 2fr) minmax(60px, .6fr) minmax(85px, 1fr) auto; gap: 9px; align-items: end; }
+.dialog.large:has(.room-bill-correction) { width: min(1120px, calc(100% - 28px)); }
+.correction-meals { display: grid; gap: 8px; margin-top: 16px; }
+.correction-meals .section-head { flex-wrap: wrap; }
+.correction-meals .form-grid { align-items: end; }
+.correction-room-line { grid-template-columns: minmax(0, 1.8fr) minmax(75px, .65fr) minmax(100px, .85fr) minmax(0, 1.15fr) auto; }
+.correction-add-dish:has(.field) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+@media (max-width: 760px) {
+  .correction-room-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .correction-room-line > :first-child { grid-column: 1 / -1; }
+  .correction-room-line > :nth-child(4) { grid-column: 1 / 3; grid-row: 3; }
+  .correction-room-line > button { grid-column: 3; grid-row: 3; }
+}
 @media (max-width: 580px) {
   .correction-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .correction-line > :first-child { grid-column: 1 / -1; }
@@ -305,8 +317,6 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 .dish-card { background: #fffaf7; border: 1px solid var(--line); border-radius: 9px; padding: 10px; display: flex; flex-direction: column; text-align: left; min-height: 108px; gap: 4px; }
 .dish-card:hover:not(:disabled) { border-color: #c56e61; background: #fff0ea; }
 .dish-card strong { line-height: 1.2; }
-.dish-kind { color: #605453; font-size: .71rem; font-weight: 700; }
-.dish-kind.meat { color: #8c4539; }
 .dish-bottom { margin-top: auto; padding-top: 6px; display: flex; justify-content: space-between; align-items: center; gap: 4px; width: 100%; color: var(--accent); }
 .dish-bottom svg { box-sizing: content-box; padding: 4px; border-radius: 50%; background: var(--accent-soft); }
 .special-form { display: grid; grid-template-columns: 1.4fr 1fr auto; align-items: end; gap: 6px; margin-top: 8px; }
@@ -324,7 +334,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 .totals .total-line { font-weight: 700; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 7px; }
 .basket-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .order-admin { margin-top: 16px; }
-.pay-methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 14px; }
+.pay-methods { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 14px; }
+.gst-review-field { display: grid; gap: 8px; min-width: 0; margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.gst-review-field legend { font-weight: 700; padding-inline: 4px; }
+.gst-review-field .hint { margin: 0; }
 .pay-methods button { display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; border: 1px solid var(--line); min-height: 44px; font-weight: 700; }
 .pay-methods .selected { background: var(--accent-soft); border-color: #d5998e; color: var(--accent); }
 .payment-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; border-top: 1px solid var(--line); }

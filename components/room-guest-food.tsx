@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, Trash2, Users, Utensils } from 'lucide-react';
-import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, methods, parseMoney, rupees, serviceDay, sessions, shortDate, sumPayments, totals } from '../lib/demo';
-import { type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomEvent, roomInvoice, roomItems, roomSampleMenu, roomSession, roomTime, roomTotals } from '../lib/room-food-preview';
+import { ArrowLeft, ArrowRight, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, SlidersHorizontal, Trash2, Users, Utensils } from 'lucide-react';
+import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, mealSessionAt, methods, parseMoney, rupees, serviceDay, sessions, shortDate, sumPayments, totals } from '../lib/demo';
+import { type RoomAdjustment, type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomAdjustmentNeedsReview, roomEvent, roomInvoice, roomItems, roomPriceAdjustment, roomSampleMenu, roomTime, roomTotals } from '../lib/room-food-preview';
 import { readRoomFoodPreview, roomFoodPreviewKey, seedRoomFood } from '../lib/room-food-preview';
 import { parseIndianPhone } from '../lib/indian-phone';
 import { Badge, DataTable, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { GuestEditor } from './operations';
+import { GstReviewField } from './gst-review';
+import { DiscountEditor } from './billing';
 import { BillPreview } from './invoice';
 import { CustomerSearch } from './customer-search';
 import { WorkspaceSkeleton } from './workspace-skeleton';
@@ -238,19 +240,31 @@ export function RoomGuestFood({ role, business, dishes, tables, storageScope, co
       updateAccount(account.id, () => next, mealEditor.meal ? 'Meal updated' : meal.status === 'Draft' ? 'Meal draft saved' : 'Meal saved', meal.date + ' · ' + meal.session + (meal.changeReason ? ' · ' + meal.changeReason : ''));
       setMealEditor(undefined); if (payNow) setPayment({ id: account.id, settle: true });
     }} />}
-    {payment && preview.accounts.find(account => account.id === payment.id) && <RoomFoodPayment connected={Boolean(connected)} recover={async () => { await submit(undefined, current.current.accounts.find(row => row.id === payment.id)); }} account={preview.accounts.find(account => account.id === payment.id)!} settle={payment.settle} close={() => setPayment(undefined)} record={async (amount, method) => {
+    {payment && preview.accounts.find(account => account.id === payment.id) && <RoomFoodPayment
+      connected={Boolean(connected)} recover={async () => { await submit(undefined, current.current.accounts.find(row => row.id === payment.id)); }}
+      account={preview.accounts.find(account => account.id === payment.id)!} settle={payment.settle} close={() => setPayment(undefined)}
+      adjust={role === 'Owner' ? async discount => {
+        const account = current.current.accounts.find(row => row.id === payment.id);
+        if (!account || account.bill) return 'This food bill is already issued.';
+        if (connected) { await submit({ type: 'adjustment', discount }, account); return; }
+        const result = roomPriceAdjustment(account, discount, role);
+        if (result.error) return result.error;
+        updateAccount(account.id, row => ({ ...row, discount: result.discount }), result.discount ? 'Discount applied' : 'Discount removed', result.discount?.reason);
+      } : undefined} record={async (amount, method) => {
       const account = current.current.accounts.find(row => row.id === payment.id);
       if (!account || account.bill) return 'This food bill is already issued.';
       if (connected) { await submit({ type: 'payment', amount, method }, account); return; }
+      if (roomAdjustmentNeedsReview(account)) return 'Ask the Owner to review the price adjustment.';
       if (!Number.isSafeInteger(amount) || amount <= 0 || amount > roomTotals(account).balance) return 'Enter an amount up to the remaining balance.';
       updateAccount(account.id, row => ({ ...row, payments: [...row.payments, { id: crypto.randomUUID(), amount, method, date: serviceDay(), at: new Date().toISOString() }] }), 'Payment recorded', method + ' · ' + money(amount));
-    }} issue={async confirmedServed => {
+    }} issue={async (confirmedServed, gstReviewReason) => {
       const account = current.current.accounts.find(row => row.id === payment.id);
       if (!account || account.bill) return 'This food bill is already issued.';
-      if (connected) { const saved = await submit({ type: 'issue', confirmedServed }, account); setPayment(undefined); showInvoice(saved); return; }
+      if (connected) { const saved = await submit({ type: 'issue', confirmedServed, gstReviewReason }, account); setPayment(undefined); showInvoice(saved); return; }
+      if (roomAdjustmentNeedsReview(account)) return 'Ask the Owner to review the price adjustment.';
       if (!roomItems(account).length || roomTotals(account).balance !== 0 || account.meals.some(meal => meal.status === 'Draft')) return 'Save all drafts and record the full remaining balance before issuing.';
       const id = 'PREVIEW-RF-' + String(current.current.accounts.filter(row => row.bill).length + 1).padStart(3, '0');
-      updateAccount(account.id, row => ({ ...row, meals: row.meals.map(meal => ({ ...meal, status: 'Food served' })), bill: roomInvoice(row, id) }), 'Food bill issued', id);
+      updateAccount(account.id, row => ({ ...row, meals: row.meals.map(meal => ({ ...meal, status: 'Food served' })), bill: { ...roomInvoice(row, id), ...(gstReviewReason !== undefined && { gstReview: gstReviewReason === null ? null : { at: new Date().toISOString(), by: role, reason: gstReviewReason.trim() } }) } }), 'Food bill issued', id);
       setPayment(undefined); setInvoice(account.id); setSelected(undefined);
     }} />}
     {confirm && <Dialog title={confirm.title} description={confirm.detail} close={() => setConfirm(undefined)}><Form close={() => setConfirm(undefined)} label="Confirm" onSave={async form => { const error = await confirm.run(String(form.get('reason') ?? '').trim()); if (error) return error; setConfirm(undefined); }}>{confirm.title !== 'Reset preview?' && <Field label="Reason" wide><input name="reason" required maxLength={240} /></Field>}</Form></Dialog>}
@@ -276,9 +290,9 @@ function RoomGuestForm({ connected, initial, editing, customers, save, close, ad
 }
 
 function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, close }: { initial?: RoomMeal; menu: Dish[]; tables: Table[]; guests: number; occupiedTables: string[]; save: (meal: RoomMeal, payNow: boolean) => string | void | Promise<string | void>; close: () => void }) {
-  const [session, setSession] = useState(initial?.session ?? roomSession());
-  const [date, setDate] = useState(initial?.date ?? serviceDay());
-  const [time, setTime] = useState(initial?.time ?? roomTime());
+  const [time, setTime] = useState(() => initial?.time ?? roomTime());
+  const [session, setSession] = useState(() => initial?.session ?? mealSessionAt(time) ?? 'Lunch');
+  const [date, setDate] = useState(() => initial?.date ?? serviceDay());
   const [table, setTable] = useState(initial?.table ?? '');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('All');
@@ -302,7 +316,9 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
   }
   const [saving, setSaving] = useState(false);
   const mealId = useRef(initial?.id);
+  const mealSaving = useRef(false);
   async function persist(status: RoomMeal['status'], payNow = false) {
+    if (mealSaving.current) return;
     if (!session || !date || !time || date > serviceDay()) { setError('Choose a meal, date and time up to today.'); return; }
     if (table && table !== releasedTable && (!selectedTable || tableIssue(selectedTable))) {
       setError('Choose an available table with enough seats or clear the selection.'); return;
@@ -310,15 +326,20 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
     if (!items.length || items.some(line => !Number.isSafeInteger(line.price) || line.price < 0 || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 99)) { setError('Add at least one dish and check its price and quantity.'); return; }
     if (lines.some(line => parseMoney(line.priceInput) !== line.originalPrice && !line.priceReason?.trim())) { setError('Enter a reason for each changed price.'); return; }
     if (initial && initial.status !== 'Draft' && !reason.trim()) { setError('Enter a reason for changing this saved meal.'); return; }
-    if (saving) return;
     mealId.current ??= crypto.randomUUID();
+    mealSaving.current = true;
     setSaving(true);
-    try { const result = await save({ id: mealId.current, session, date, time, table, tableReleased: table === initial?.table ? initial?.tableReleased : false, changeReason: reason.trim(), status, items }, payNow); if (result) setError(result); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save meal.'); } finally { setSaving(false); }
+    try { const result = await save({ id: mealId.current, session, date, time, table, tableReleased: table === initial?.table ? initial?.tableReleased : false, changeReason: reason.trim(), status, items }, payNow); if (result) setError(result); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save meal.'); } finally { mealSaving.current = false; setSaving(false); }
   }
   function requestClose() { if (saving) return; if (lines.length) setDiscarding(true); else close(); }
   return <Dialog title={initial ? 'Edit meal' : 'Add meal'} description="Choose dishes, save the meal and continue the food bill." large close={requestClose}>
     {discarding && <div className="rf-warning" role="alert" ref={node => { node?.scrollIntoView({ block: 'nearest' }); }}><strong>Leave this meal without saving?</strong><p>Your last saved meal stays unchanged.</p><div className="row"><button className="btn secondary" onClick={() => setDiscarding(false)}>Keep editing</button><button className="btn secondary" onClick={close}>Discard changes</button></div></div>}
-    <div className="form-grid"><Field label="Meal"><select value={session} onChange={event => setSession(event.target.value)}>{sessions.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Meal date"><input type="date" value={date} max={serviceDay()} onChange={event => setDate(event.target.value)} /></Field><Field label="Meal time"><input type="time" value={time} onChange={event => setTime(event.target.value)} /></Field>
+    <div className="form-grid"><Field label="Meal"><select value={session} onChange={event => setSession(event.target.value)}>{sessions.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Meal date"><input type="date" value={date} max={serviceDay()} onChange={event => setDate(event.target.value)} /></Field><Field label="Meal time"><input type="time" value={time} onChange={event => {
+      const nextTime = event.target.value;
+      setTime(nextTime);
+      const suggested = mealSessionAt(nextTime);
+      if (suggested) setSession(suggested);
+    }} /></Field>
       <Field label="Dining table (optional)"><select value={table} onChange={event => setTable(event.target.value)}>
         <option value="">No table selected</option>
         {table && !selectedTable && <option value={table}>{table === releasedTable ? 'Previous table · Released' : 'Previous table · Unavailable'}</option>}
@@ -328,19 +349,94 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
         })}
       </select></Field>
     </div>
-    <div className="rf-meal-editor-layout"><section><h3>Choose dishes</h3><SearchInput value={search} onChange={setSearch} placeholder="Search dishes…" /><Field label="Category"><select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field><div className="rf-menu-results">{!visibleDishes.length && <p className="hint" style={{ padding: 12 }}>No dishes match. Try another search or add a custom dish.</p>}{visibleDishes.map(dish => <button key={dish.id} className="rf-menu-dish" disabled={!dish.available || lines.some(line => line.id === dish.id && line.quantity >= 99)} onClick={() => { setLines(current => current.some(line => line.id === dish.id) ? current.map(line => line.id === dish.id ? { ...line, quantity: line.quantity + 1 } : line) : [...current, { id: dish.id, name: dish.name, price: dish.price, originalPrice: dish.price, priceInput: (dish.price / 100).toFixed(2), quantity: 1 }]); setError(''); }}><span>{dish.name}<small>{dish.available ? dish.category : 'Sold out'}</small></span><b>{money(dish.price)}</b><Plus size={15} /></button>)}</div><button className="text-button" onClick={() => setCustom(!custom)}><Plus size={15} />Custom dish</button>{custom && <div className="rf-custom-dish"><Field label="Custom dish name"><input maxLength={120} value={customName} onChange={event => setCustomName(event.target.value)} /></Field><Field label="Custom dish price (₹)"><input inputMode="decimal" value={customPrice} onChange={event => setCustomPrice(event.target.value)} /></Field><button className="btn secondary" onClick={() => { const price = parseMoney(customPrice); if (!customName.trim() || !Number.isSafeInteger(price) || price <= 0) { setError('Enter the custom dish name and a price greater than zero.'); return; } setLines(current => [...current, { id: 'special-' + crypto.randomUUID(), name: customName.trim(), quantity: 1, price, originalPrice: price, priceInput: customPrice, priceReason: 'Custom dish' }]); setCustom(false); setCustomName(''); setCustomPrice(''); }}>Add custom dish</button></div>}</section>
-      <section><h3>Selected dishes · {items.length}</h3>{!lines.length && <Empty title="No dishes added" detail="Tap a dish to add it to this meal." />}{lines.map(line => <div className="rf-selected-dish" key={line.id}><div className="section-head"><strong>{line.name}</strong><button className="icon-button" aria-label={'Remove ' + line.name} onClick={() => setLines(current => current.filter(item => item.id !== line.id))}><Trash2 size={15} /></button></div><div className="form-grid"><Field label={'Quantity · ' + line.name}><input type="number" min={1} max={99} value={line.quantity} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, quantity: Number(event.target.value) } : item))} /></Field><Field label={'Price (₹) · ' + line.name}><input inputMode="decimal" value={line.priceInput} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceInput: event.target.value } : item))} /></Field></div>{parseMoney(line.priceInput) !== line.originalPrice && <Field label={'Price reason · ' + line.name}><input value={line.priceReason ?? ''} maxLength={240} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceReason: event.target.value } : item))} /></Field>}<Field label={'Dish note · ' + line.name}><input value={line.note ?? ''} maxLength={500} placeholder="Example: less spicy" onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, note: event.target.value } : item))} /></Field></div>)}<p className="rf-meal-subtotal">Meal subtotal <b>{items.every(line => Number.isSafeInteger(line.price)) ? money(totals(items, 0).subtotal) : 'Check prices'}</b></p></section></div>
+    <div className="rf-meal-editor-layout">
+      <section aria-label="Choose dishes">
+        <div className="section-head rf-editor-head">
+          <h3>Choose dishes</h3>
+          <button type="button" className="text-button" aria-expanded={custom} onClick={() => setCustom(!custom)}><Plus size={15} aria-hidden="true" />Custom dish</button>
+        </div>
+        {custom && <div className="rf-custom-dish">
+          <Field label="Custom dish name"><input maxLength={120} value={customName} onChange={event => setCustomName(event.target.value)} /></Field>
+          <Field label="Custom dish price (₹)"><input inputMode="decimal" value={customPrice} onChange={event => setCustomPrice(event.target.value)} /></Field>
+          <button className="btn secondary" onClick={() => {
+            const price = parseMoney(customPrice);
+            if (!customName.trim() || !Number.isSafeInteger(price) || price <= 0) { setError('Enter the custom dish name and a price greater than zero.'); return; }
+            setLines(current => [...current, { id: 'special-' + crypto.randomUUID(), name: customName.trim(), quantity: 1, price, originalPrice: price, priceInput: customPrice, priceReason: 'Custom dish' }]);
+            setCustom(false); setCustomName(''); setCustomPrice(''); setError('');
+          }}>Add custom dish</button>
+        </div>}
+        <div className="rf-meal-filter">
+          <Field label="Search dishes"><input type="search" placeholder="Search by dish name" value={search} onChange={event => setSearch(event.target.value)} /></Field>
+          <Field label="Category"><select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field>
+        </div>
+        <div className="rf-menu-results">
+          {!visibleDishes.length && <Empty title="No dishes match" detail="Try another search or add a custom dish." />}
+          {visibleDishes.map(dish => <button type="button" key={dish.id} className="rf-menu-dish"
+            disabled={!dish.available || lines.some(line => line.id === dish.id && line.quantity >= 99)}
+            onClick={() => {
+              setLines(current => current.some(line => line.id === dish.id)
+                ? current.map(line => line.id === dish.id ? { ...line, quantity: Math.min(99, line.quantity + 1) } : line)
+                : [...current, { id: dish.id, name: dish.name, price: dish.price, originalPrice: dish.price, priceInput: (dish.price / 100).toFixed(2), quantity: 1 }]);
+              setError('');
+            }}>
+            <span><strong>{dish.name}</strong><small>{dish.available ? dish.category : 'Sold out'}</small></span>
+            <b>{money(dish.price)}</b>
+            <span className="rf-menu-add" aria-hidden="true"><Plus size={17} /></span>
+          </button>)}
+        </div>
+      </section>
+      <section aria-label="Selected dishes">
+        <div className="section-head rf-editor-head"><h3>Selected dishes</h3><span className="count">{items.length}</span></div>
+        {!lines.length && <Empty title="No dishes added" detail="Tap a dish to add it to this meal." />}
+        <div className="rf-meal-lines">
+          {lines.map(line => <div className="rf-selected-dish" key={line.id}>
+            <div className="section-head"><strong>{line.name}</strong><button type="button" className="icon-button" aria-label={'Remove ' + line.name}
+              onClick={() => setLines(current => current.filter(item => item.id !== line.id))}><Trash2 size={15} aria-hidden="true" /></button></div>
+            <div className="rf-line-fields">
+              <Field label="Quantity"><input aria-label={'Quantity · ' + line.name} type="number" min={1} max={99} value={line.quantity}
+                onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, quantity: Number(event.target.value) } : item))} /></Field>
+              <Field label="Price (₹)"><input aria-label={'Price (₹) · ' + line.name} inputMode="decimal" value={line.priceInput}
+                onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceInput: event.target.value } : item))} /></Field>
+            </div>
+            {parseMoney(line.priceInput) !== line.originalPrice && <Field label="Price reason"><input aria-label={'Price reason · ' + line.name}
+              value={line.priceReason ?? ''} maxLength={240} onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, priceReason: event.target.value } : item))} /></Field>}
+            <Field label="Dish note"><input aria-label={'Dish note · ' + line.name} value={line.note ?? ''} maxLength={500} placeholder="Example: less spicy"
+              onChange={event => setLines(current => current.map(item => item.id === line.id ? { ...item, note: event.target.value } : item))} /></Field>
+          </div>)}
+        </div>
+      </section>
+    </div>
     {initial && initial.status !== 'Draft' && <Field label="Reason for meal changes"><input value={reason} maxLength={240} onChange={event => setReason(event.target.value)} /></Field>}
-    {error && <p className="error" role="alert">{error}</p>}<div className="dialog-actions rf-meal-actions"><button className="btn secondary" onClick={requestClose}>Cancel</button>{(!initial || initial.status === 'Draft') && <button className="btn secondary" disabled={saving} onClick={() => persist('Draft')}>Save draft</button>}<button className="btn secondary" onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken', true)}>Save & settle</button><button className="btn primary" onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken')}>Save meal</button></div>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="rf-meal-actions">
+      <p className="rf-meal-subtotal">Meal subtotal <b>{items.every(line => Number.isSafeInteger(line.price)) ? money(totals(items, 0).subtotal) : 'Check prices'}</b></p>
+      <div className="dialog-actions">
+        <button className="btn secondary" disabled={saving} onClick={requestClose}>Cancel</button>
+        {(!initial || initial.status === 'Draft') && <button className="btn secondary" disabled={saving} onClick={() => persist('Draft')}>Save draft</button>}
+        <button className="btn secondary" disabled={saving} onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken', true)}>Save &amp; settle</button>
+        <button className="btn primary" disabled={saving} onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken')}>Save meal</button>
+      </div>
+    </div>
   </Dialog>;
 }
 
-function RoomFoodPayment({ account, settle, record, issue, close, connected, recover }: { connected: boolean; recover: () => Promise<void>; account: RoomFoodAccount; settle: boolean; record: (amount: number, method: Method) => string | void | Promise<string | void>; issue: (confirmedServed: boolean) => string | void | Promise<string | void>; close: () => void }) {
+function RoomFoodPayment({ account, settle, record, issue, close, connected, recover, adjust }: {
+  connected: boolean; recover: () => Promise<void>; account: RoomFoodAccount; settle: boolean;
+  record: (amount: number, method: Method) => string | void | Promise<string | void>;
+  issue: (confirmedServed: boolean, gstReviewReason?: string | null) => string | void | Promise<string | void>;
+  adjust?: (discount?: RoomAdjustment) => Promise<string | void>;
+  close: () => void;
+}) {
   const amounts = roomTotals(account);
-  const [method, setMethod] = useState<Method>('UPI');
+  const [method, setMethod] = useState<Method>(account.payments.at(-1)?.method === 'Cash' ? 'Cash' : 'UPI');
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
   const [served, setServed] = useState(false);
+  const [adjusting, setAdjusting] = useState(false);
+  const [gstReviewOverride, setGstReviewOverride] = useState<{ reason?: string }>();
+  const defaultGstReview = account.payments.some(payment => payment.method === 'UPI' && payment.amount > 0) ||
+    amounts.balance > 0 && method === 'UPI';
+  const gstReviewReason = gstReviewOverride ? gstReviewOverride.reason : defaultGstReview ? '' : undefined;
   const [saving, setSaving] = useState(false);
   async function perform(action: () => string | void | Promise<string | void>, after?: () => void) {
     if (saving) return;
@@ -350,16 +446,31 @@ function RoomFoodPayment({ account, settle, record, issue, close, connected, rec
     finally { setSaving(false); }
   }
   const recovering = connected && hasPendingPayment(account.id);
+  const adjustmentBlocked = roomAdjustmentNeedsReview(account, amounts.subtotal);
   const hasDraft = account.meals.some(meal => meal.status === 'Draft');
   const unserved = account.meals.some(meal => meal.status === 'Order taken');
-  return <Dialog title={settle ? 'Settle food bill' : 'Record partial payment'} description={'Room ' + account.room + ' · ' + account.guest} close={() => { if (!saving) close(); }}>
-    <dl className="totals"><div><dt>Grand total</dt><dd>{money(amounts.total)}</dd></div><div><dt>Already paid</dt><dd>{money(amounts.paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(amounts.balance)}</dd></div></dl>
+  return <><Dialog title={settle ? 'Settle food bill' : 'Record partial payment'} description={'Room ' + account.room + ' · ' + account.guest} close={() => { if (!saving) close(); }}>
+    <dl className="totals">{amounts.saving > 0 && <><div><dt>Food subtotal</dt><dd>{money(amounts.subtotal)}</dd></div><div><dt>Discount</dt><dd>−{money(amounts.saving)}</dd></div></>}
+      <div><dt>Grand total</dt><dd>{money(amounts.total)}</dd></div><div><dt>Already paid</dt><dd>{money(amounts.paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(amounts.balance)}</dd></div></dl>
+    {adjust && <button type="button" className="btn secondary" disabled={saving || recovering} onClick={() => setAdjusting(true)}><SlidersHorizontal size={16} aria-hidden="true" />{adjustmentBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>}
+    {adjustmentBlocked && <p className="rf-warning">The meal subtotal changed. Ask the Owner to review the price adjustment before payment or issuing.</p>}
     {recovering && <div className="rf-warning"><p>Check the previous payment before entering another.</p><button className="btn secondary" disabled={saving} onClick={() => void perform(recover)}>Check or retry payment</button></div>}
-    {amounts.balance > 0 && !recovering && <form onSubmit={event => { event.preventDefault(); void perform(() => record(parseMoney(input), method), () => setInput('')); }}><Field label="Payment method"><select value={method} onChange={event => setMethod(event.target.value as Method)}>{methods.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Payment amount (₹)"><input inputMode="decimal" value={input} onChange={event => setInput(event.target.value)} required /></Field><button className="text-button" type="button" onClick={() => setInput((amounts.balance / 100).toFixed(2))}>Use remaining balance</button><p className="hint">Record each Cash, UPI or Card payment separately. Extra money is not added to the bill.</p><button className="btn primary" type="submit" disabled={saving}>Record payment</button></form>}
+    {amounts.balance > 0 && !recovering && !adjustmentBlocked && <form onSubmit={event => { event.preventDefault(); void perform(() => record(parseMoney(input), method), () => setInput('')); }}><Field label="Payment method"><select value={method} onChange={event => {
+      setMethod(event.target.value as Method);
+      setGstReviewOverride(undefined);
+    }}>{methods.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Payment amount (₹)"><input inputMode="decimal" value={input} onChange={event => setInput(event.target.value)} required /></Field><button className="text-button" type="button" onClick={() => setInput((amounts.balance / 100).toFixed(2))}>Use remaining balance</button><p className="hint">Record each Cash or UPI payment separately. Extra money is not added to the bill.</p><button className="btn primary" type="submit" disabled={saving}>Record payment</button></form>}
     {amounts.balance === 0 && <p className="rf-payment-complete"><Check size={18} />Full payment recorded</p>}
     {hasDraft && <p className="rf-warning">Save or remove the draft meals before issuing this bill.</p>}
+    {settle && <GstReviewField reason={gstReviewReason} onChange={reason => setGstReviewOverride({ reason })} />}
     {settle && unserved && <label className="check-field"><input type="checkbox" checked={served} onChange={event => setServed(event.target.checked)} />I checked that all listed dishes have been served</label>}
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || amounts.balance !== 0 || !roomItems(account).length || hasDraft || unserved && !served} onClick={() => void perform(() => issue(served))}>Issue food bill</button>}</div>
-  </Dialog>;
+    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || adjustmentBlocked || amounts.balance !== 0 || !roomItems(account).length || hasDraft || unserved && !served} onClick={() => void perform(() => issue(served, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason))}>Issue food bill</button>}</div>
+  </Dialog>
+  {adjust && adjusting && <DiscountEditor discount={account.discount} close={() => setAdjusting(false)} save={async input => {
+    try {
+      const problem = await adjust(input);
+      if (problem) return problem;
+      setAdjusting(false); setInput(''); setError('');
+    } catch (cause) { return cause instanceof Error ? cause.message : 'Could not save the price adjustment.'; }
+  }} />}</>;
 }

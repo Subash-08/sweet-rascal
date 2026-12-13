@@ -9,6 +9,7 @@ import { indianPhoneDigits, phoneCharacters } from '../../../../lib/indian-phone
 import { googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
 import { exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
+import { exportGst, gstReport } from '../../../../lib/server/gst-report';
 import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
 
@@ -74,7 +75,9 @@ export async function GET(request: NextRequest, context: Context) {
       const [settings, operations] = await Promise.all([business(), loadOperations(user)]);
       return json({ configured: true, user, business: businessDto(settings!), operations });
     }
-    const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export');
+    const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export' || action === 'gst-report' || action === 'gst-export');
+    if (action === 'gst-report') return json(await gstReport(request.nextUrl.searchParams));
+    if (action === 'gst-export') return await exportGst(request.nextUrl.searchParams, request.signal);
     if (action === 'customer-export') {
       const query = request.nextUrl.searchParams.get('q')?.trim().slice(0, 80) ?? '';
       const { filter, sortKey } = customerSearch(query);

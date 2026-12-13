@@ -1,6 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { visibleBill } from './bill-visibility';
 import { z } from 'zod';
 import type { ClientSession } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
@@ -106,6 +107,7 @@ export async function changeCheckoutPayment(input: unknown, user: WorkspaceUser)
     const at = new Date().toISOString(), date = serviceDay();
     let activity;
     if (data.type === 'payment') {
+      if (data.method === 'Card') throw new ApiError(400, 'Choose Cash or UPI.');
       if (payments.length >= 30) throw new ApiError(409, 'This bill has reached its payment limit.');
       if (order.discount && (order.discount.pending || order.discount.subtotal !== totals(order.items, order.taxRate ?? 0).subtotal)) throw new ApiError(409, 'Resolve the price adjustment before recording payment.');
       const balance = payable(order, order.taxRate ?? (await business(session)).taxRate) - (order.advance?.amount ?? 0) - sumPayments(payments);
@@ -143,7 +145,7 @@ export async function loadOperations(user: WorkspaceUser, syncVersion?: string) 
   const recentOrderIds = bills.map(bill => bill.order.id).filter(id => !orders.some(row => (row.payload as Visit).id === id));
   const recentOrders = recentOrderIds.length ? await OrderModel.find({ _id: { $in: recentOrderIds } }).select('payload').lean() : [];
   const refunds = bills.length ? await RefundModel.find({ billId: { $in: bills.map(bill => bill.id) } }).select('payload').lean() : [];
-  return { ...menu, syncVersion, orders: [...orders, ...recentOrders].map(row => row.payload), bills,
+  return { ...menu, syncVersion, orders: [...orders, ...recentOrders].map(row => row.payload), bills: bills.map(bill => visibleBill(bill, user.role)),
     refunds: refunds.map(row => row.payload),
     staff: staff.map(row => ({ id: row._id, name: row.name, role: row.role, active: row.active })) };
 }
@@ -218,6 +220,9 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
     if ((!old && (!dish || dish.price !== line.price) || old && old.price !== line.price) && !line.priceReason?.trim()) throw new ApiError(400, 'Add a reason for the changed dish price.');
   }
   const subtotal = totals(value.items, value.taxRate).subtotal;
+  if (user.role !== 'Owner' && !isDeepStrictEqual(value.discount, previous?.discount)) {
+    throw new ApiError(403, 'Only the Owner can add, change or remove a discount.');
+  }
   if (value.discount) {
     const saving = discountAmount(value.discount, subtotal);
     const approved = previous?.discount;
@@ -228,10 +233,9 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
       value.discount = { ...approved };
     } else {
       if (saving <= 0 || saving > subtotal || value.discount.kind === 'percent' && value.discount.value > 100) throw new ApiError(400, 'Check the discount amount.');
-      const overLimit = saving * 100 > subtotal * (settings.staffDiscountLimit ?? 10);
-      const unchangedApproval = unchangedTerms && approved.approver && !approved.pending;
-      value.discount = { ...value.discount, pending: overLimit && user.role !== 'Owner' && !unchangedApproval,
-        approver: overLimit ? user.role === 'Owner' ? user.name : unchangedApproval ? approved.approver : undefined : undefined };
+      if (user.role === 'Owner' && (!unchangedTerms || approved.pending !== value.discount.pending)) {
+        value.discount = { ...value.discount, pending: false, approver: user.name };
+      }
     }
     if (issuing && (value.discount.pending || value.discount.subtotal !== subtotal)) throw new ApiError(400, 'Review the discount and get owner approval before issuing.');
   }
@@ -244,19 +248,23 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
 
 export async function orderCommand(input: unknown, user: WorkspaceUser) {
   const command = z.object({ type: z.enum(['save', 'issue', 'depart', 'unpaid', 'log']), order: visitInput,
-    requestId: z.string().uuid().optional(), action: z.string().trim().max(300).default('Order saved') }).parse(input);
+    requestId: z.string().uuid().optional(), action: z.string().trim().max(300).default('Order saved'),
+    gstReviewReason: z.string().trim().max(240).nullish() }).parse(input);
   return transaction(async session => {
     const existing = command.order.id ? await OrderModel.findById(command.order.id).session(session).lean() : command.requestId ? await OrderModel.findOne({ requestId: command.requestId }).session(session).lean() : null;
     const previous = existing?.payload as Visit | undefined;
     if (previous?.kind === 'Room guest food' && command.type !== 'log') throw new ApiError(409, 'Open Room guest food to manage this order.');
     const retryingCreation = Boolean(previous && !command.order.id && command.type === 'save');
-    const issued = command.type === 'issue' || previous?.status === 'Billed' ? await InvoiceModel.findOne({ orderId: command.order.id }).session(session).lean() : null;
+    const orderId = existing?._id ?? command.order.id;
+    const issued = orderId && (command.type === 'issue' || previous?.status === 'Billed')
+      ? await InvoiceModel.findOne({ orderId }).session(session).lean() : null;
     if (user.role !== 'Owner' && previous && !['Draft', 'Open', 'Upcoming'].includes(previous.status) && !occupiesTable(previous) &&
       !previous.roomTables?.length && previous.date !== serviceDay() && (issued?.payload as Bill | undefined)?.date !== serviceDay()) throw new ApiError(403, 'Only the owner can open historical orders and bills.');
     if (command.type === 'issue') {
       if (issued) {
         if (user.role !== 'Owner' && (issued.payload as Bill).date !== serviceDay() && (!previous || !occupiesTable(previous) && !previous.roomTables?.length)) throw new ApiError(403, 'Only the owner can open historical bills.');
-        return { order: previous!, bill: issued.payload as Bill };
+        const bill = (issued.correctedPayload ?? issued.payload) as Bill;
+        return { order: previous ?? bill.order, bill: visibleBill(bill, user.role) };
       }
     }
     if (existing && !retryingCreation && existing.revision !== command.order.revision) throw conflict();
@@ -294,7 +302,9 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
         order.payments = previous!.payments;
         order.advance = previous!.advance;
       }
-      if (previous?.payments?.some((payment, index) => !isDeepStrictEqual(payment, order.payments?.[index]))) throw new ApiError(409, 'Use Reverse payment to change a recorded payment.');
+      if (!isDeepStrictEqual(previous?.payments ?? [], order.payments ?? []) || !isDeepStrictEqual(previous?.advance, order.advance)) {
+        throw new ApiError(409, 'Use Record payment or Reverse payment in checkout to change payments.');
+      }
       await validateOrder(order, previous, user, session, command.type === 'issue');
       if (retryingCreation && previous) {
         // A lost create response can be retried with edits until another save changes the record.
@@ -334,15 +344,21 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
       const id = 'SR' + series + '/' + String(counter!.value).padStart(6, '0');
       order.status = 'Billed'; order.takenAt ??= now;
       order.events.push(event(user, 'Bill issued', id));
+      if (order.kind === 'Dine-in' && !order.guestLeftAt) {
+        order.guestLeftAt = now;
+        changes.push('Dining table released at checkout');
+        order.events.push(event(user, 'Guest departure recorded at checkout'));
+      }
       bill = { id, order: { ...order }, date: day, time: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(new Date()),
         payments: order.payments ?? [], taxRate: order.taxRate!, business: { ...settings, taxRate: order.taxRate! },
-        tableName: (await catalog(session)).tables.find(row => row.id === order.table)?.name };
+        tableName: (await catalog(session)).tables.find(row => row.id === order.table)?.name,
+        ...(command.gstReviewReason !== undefined && { gstReview: command.gstReviewReason === null ? null : { at: now, by: user.name, reason: command.gstReviewReason } }) };
       await InvoiceModel.create([{ _id: id, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
     }
     await OrderModel.updateOne({ _id: order.id }, { $set: { payload: snapshot(order), status: order.status, table: order.table, occupied: order.kind === 'Room guest food' ? Boolean(order.roomTables?.length) : occupiesTable(order), revision: order.revision },
       ...(!existing && command.requestId ? { $setOnInsert: { requestId: command.requestId } } : {}) }, { upsert: true, session });
     await AuditModel.create([{ actor: user.name, action: command.action, entityId: order.id, detail: changes.join(' · ') }], { session });
-    return { order, bill };
+    return { order, bill: visibleBill(bill, user.role) };
   });
 }
 
@@ -374,7 +390,7 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
 export async function refundCommand(input: unknown, user: WorkspaceUser) {
   owner(user);
   const value = z.object({ id: z.string().uuid(), billId: key, amount: money.refine(value => value > 0), method,
-    reason: z.string().trim().min(1).max(240), cancelled: z.boolean(), alreadyReturned: money.optional() }).parse(input);
+    reason: z.string().trim().min(1).max(240), cancelled: z.boolean(), alreadyReturned: money }).parse(input);
   return transaction(async session => {
     const duplicate = await RefundModel.findById(value.id).session(session).lean();
     if (duplicate) {
@@ -382,6 +398,7 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
       if (saved.billId !== value.billId || saved.amount !== value.amount || saved.method !== value.method || saved.reason !== value.reason || saved.cancelled !== value.cancelled) throw new ApiError(409, 'This refund was already processed. Reopen the bill to see its remaining balance.');
       return { refund: saved };
     }
+    if (value.method === 'Card') throw new ApiError(400, 'Choose Cash or UPI.');
     const invoice = await InvoiceModel.findById(value.billId).session(session).lean();
     if (!invoice) throw new ApiError(404, 'Bill not found.');
     const bill = (invoice.correctedPayload ?? invoice.payload) as Bill;
@@ -389,7 +406,7 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
     if (bill.voided || previous.some(row => row.cancelled)) throw new ApiError(409, 'This bill is already cancelled or voided.');
     const returned = previous.reduce((sum, row) => sum + row.amount, 0);
     const { alreadyReturned, ...adjustment } = value;
-    if (alreadyReturned !== undefined && alreadyReturned !== returned) throw new ApiError(409, 'Another refund was recorded. Reopen this bill and check its refund history before continuing.');
+    if (alreadyReturned !== returned) throw new ApiError(409, 'Another refund was recorded. Reopen this bill and check its refund history before continuing.');
     const remaining = refundableBalance(bill, returned);
     if (value.amount > remaining || value.cancelled && value.amount !== remaining) throw new ApiError(409, 'Check the remaining refundable balance. Reopen this bill.');
     const total = visitTotals(bill.order, bill.taxRate);
@@ -414,6 +431,48 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
 }
 
 const correctedVisitTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).or(z.literal(''));
+const correctedRoomMeals = z.array(z.strictObject({
+  id: key.min(1), date: day, session: z.enum(sessions),
+  time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  itemIds: z.array(z.string().min(1).max(240)).min(1).max(150),
+})).min(1).max(150);
+
+function regroupRoomInvoice(bill: Bill, items: Visit['items'], submitted?: z.infer<typeof correctedRoomMeals>) {
+  const roomFood = bill.roomFood;
+  if (!roomFood) {
+    if (submitted) throw new ApiError(400, 'Meal groups can only be changed on a room guest bill.');
+    return;
+  }
+  const remainingItems = new Map(items.map(item => [item.id, item]));
+  let groups;
+  if (submitted) {
+    if (new Set(submitted.map(group => group.id)).size !== submitted.length) throw new ApiError(400, 'Each meal group must be unique.');
+    groups = submitted.map(({ itemIds, ...group }) => {
+      if (group.date > bill.date) throw new ApiError(400, 'Choose a meal date on or before the bill date.');
+      const groupItems = itemIds.map(id => {
+        const item = remainingItems.get(id);
+        if (!item) throw new ApiError(400, 'Assign each dish to exactly one meal.');
+        remainingItems.delete(id);
+        return item;
+      });
+      return { ...group, items: groupItems };
+    });
+    if (remainingItems.size) throw new ApiError(400, 'Choose a meal for every dish.');
+  } else {
+    const groupForItem = roomBillItemGroups(roomFood.groups);
+    const itemsByGroup = new Map<string, Visit['items']>();
+    for (const item of items) {
+      const groupId = groupForItem(item.id);
+      if (!groupId) throw new ApiError(400, 'Choose a meal for every added dish.');
+      const groupItems = itemsByGroup.get(groupId) ?? [];
+      groupItems.push(item);
+      itemsByGroup.set(groupId, groupItems);
+    }
+    groups = roomFood.groups.map(group => ({ ...group, items: itemsByGroup.get(group.id) ?? [] })).filter(group => group.items.length);
+  }
+  groups.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  return { ...roomFood, groups, from: groups[0].date, to: groups.at(-1)!.date };
+}
 const correctedVisitDetails = z.strictObject({
   host: text.trim().max(120).optional(), referral: text.trim().max(120).optional(),
   pet: text.trim().max(120).optional(), breed: text.trim().max(120).optional(),
@@ -431,6 +490,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     confirmedDifference: z.number().int(), guest: text.trim().max(120), guestPhone: z.string().max(24),
     customer: z.object({ id: key.min(1), confirmedDifferentDetails: z.boolean() }).optional(),
     visitDetails: correctedVisitDetails.optional(),
+    roomMeals: correctedRoomMeals.optional(),
     items: z.array(line.extend({ id: z.string().min(1).max(240) })).min(1).max(150),
     adjustment: z.discriminatedUnion('kind', [
       z.object({ kind: z.literal('amount'), value: money.refine(value => value > 0, 'Enter an amount greater than zero.') }),
@@ -474,6 +534,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     if (previous.roomFood && value.visitDetails && Object.keys(value.visitDetails).some(field => field !== 'covers')) {
       throw new ApiError(400, 'Only the guest count can be changed in room bill visit details.');
     }
+    const roomFood = regroupRoomInvoice(previous, value.items, value.roomMeals);
     const order: Visit = { ...previous.order, ...value.visitDetails, guestId, items: value.items, guest: value.guest, guestPhone };
     const subtotal = totals(order.items, previous.taxRate).subtotal;
     if (value.adjustment === null) delete order.discount;
@@ -495,6 +556,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     const paid = (previous.order.advance?.amount ?? 0) + sumPayments(previous.payments);
     const amountChanged = target !== previousTotal;
     const difference = amountChanged ? target - (paid - returned) : 0;
+    if (difference && value.method === 'Card') throw new ApiError(400, 'Choose Cash or UPI.');
     if (difference !== value.confirmedDifference) throw new ApiError(409, 'The amount changed. Reopen the correction and review the difference.');
     const at = new Date().toISOString();
     let refund: Refund | undefined;
@@ -508,21 +570,6 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
         taxAmount: remainingSales ? Math.round(oldTotals.tax * 2 * salesAmount / oldTotals.total) : 0,
         tipAmount: -difference - salesAmount, method: value.method, reason: value.reason, cancelled: false, at, actor: user.name };
       await RefundModel.create([{ _id: refund.id, billId: refund.billId, payload: refund }], { session });
-    }
-    let roomFood = previous.roomFood;
-    if (roomFood) {
-      const groupForItem = roomBillItemGroups(roomFood.groups);
-      const itemsByGroup = new Map<string, Visit['items']>();
-      for (const item of value.items) {
-        const groupId = groupForItem(item.id);
-        if (!groupId) throw new ApiError(400, 'Choose a meal for every added dish.');
-        const items = itemsByGroup.get(groupId) ?? [];
-        items.push(item);
-        itemsByGroup.set(groupId, items);
-      }
-      const groups = roomFood.groups.map(group => ({ ...group, items: itemsByGroup.get(group.id) ?? [] }));
-      const remaining = groups.filter(group => group.items.length);
-      roomFood = { ...roomFood, groups: remaining, from: remaining[0].date, to: remaining.at(-1)!.date };
     }
     const bill: Bill = { ...previous, roomFood, order: { ...order, payments }, payments, correctionVersion: value.version + 1,
       returnedAtCorrection: amountChanged ? returned + (refund?.amount ?? 0) : previous.returnedAtCorrection ?? 0,

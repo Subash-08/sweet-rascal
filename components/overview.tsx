@@ -69,8 +69,11 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
   const today = serviceDay();
   const active = data.orders.filter(order => order.status === 'Open' && !order.guestLeftAt);
   const upcoming = data.orders.filter(order => order.status === 'Upcoming').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  const billsToday = data.bills.filter(bill => bill.date === today && !bill.voided);
-  const sales = billsToday.reduce((sum, bill) => sum + visitTotals(bill.order, bill.taxRate).total, 0);
+  const issuedToday = data.bills.filter(bill => bill.date === today && !bill.voided);
+  const cancellations = new Set((data.refunds ?? []).filter(refund => refund.cancelled).map(refund => refund.billId));
+  const billsToday = issuedToday.filter(bill => !cancellations.has(bill.id));
+  const salesTotal = (bills: Bill[]) => bills.reduce((sum, bill) => sum + visitTotals(bill.order, bill.taxRate).total, 0);
+  const sales = salesTotal(issuedToday);
   const refundsToday = (data.refunds ?? []).filter(refund => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date(refund.at)) === today);
   const returnedSales = refundsToday.reduce((sum, refund) => sum + refund.salesAmount, 0);
   const topDishes = new Map<string, number>();
@@ -83,7 +86,7 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
     role === 'Staff' ? { label: 'Open orders', value: active.length, icon: Utensils, detail: 'Ready to resume' } : { label: 'Net sales today', value: rupees(sales - returnedSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted' },
     { label: role === 'Staff' ? 'Bills today' : 'Bills issued', value: billsToday.length, icon: ReceiptText, detail: 'Paid bills today' },
     { label: 'Dining guests', value: covers, icon: Users, detail: role === 'Staff' ? 'During today’s service' : 'Seated and served today' },
-    role === 'Staff' ? { label: 'Upcoming orders', value: upcoming.length, icon: Clock3, detail: 'Phone and online orders' } : { label: 'Average bill', value: rupees(billsToday.length ? Math.round(sales / billsToday.length) : 0), icon: Wallet, detail: 'Across today’s paid bills' },
+    role === 'Staff' ? { label: 'Upcoming orders', value: upcoming.length, icon: Clock3, detail: 'Phone and online orders' } : { label: 'Average bill', value: rupees(billsToday.length ? Math.round(salesTotal(billsToday) / billsToday.length) : 0), icon: Wallet, detail: 'Across today’s paid bills' },
   ];
   return <>
     <div className="overview-top service-hero">

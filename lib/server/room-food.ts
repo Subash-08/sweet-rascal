@@ -2,7 +2,8 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { type Bill, type Visit, emptyVisit, serviceDay } from '../demo';
-import { type RoomFoodAccount, roomEvent, roomInvoice, roomItems, roomTotals } from '../room-food-preview';
+import { visibleBill } from './bill-visibility';
+import { type RoomFoodAccount, roomAdjustmentNeedsReview, roomEvent, roomInvoice, roomItems, roomPriceAdjustment, roomTotals } from '../room-food-preview';
 import { ApiError, type WorkspaceUser } from './auth';
 import { AuditModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RoomCommandModel } from './models';
 import { business, catalog, day, line, transaction } from './operations';
@@ -30,9 +31,10 @@ const command = z.object({
     z.object({ type: z.literal('remove-meal'), mealId: key, reason }),
     z.object({ type: z.enum(['served', 'release']), mealId: key }),
     z.object({ type: z.literal('remove'), reason }),
+    z.object({ type: z.literal('adjustment'), discount: z.object({ kind: z.enum(['percent', 'amount']), value: z.number().positive().max(999_999_999), reason }).optional() }),
     z.object({ type: z.literal('payment'), amount: z.number().int().positive().max(999_999_999), method: z.enum(['Cash', 'UPI', 'Card']) }),
     z.object({ type: z.literal('reverse-payment'), index: z.number().int().nonnegative(), reason }),
-    z.object({ type: z.literal('issue'), confirmedServed: z.boolean() }),
+    z.object({ type: z.literal('issue'), confirmedServed: z.boolean(), gstReviewReason: z.string().trim().max(240).nullish() }),
   ]),
 });
 export type RoomAction = z.input<typeof command>['data'];
@@ -57,7 +59,7 @@ export async function readRoomFood(user: WorkspaceUser, id?: string) {
     const account = row.room as RoomFoodAccount;
     const bill = bills.get(row._id ?? '');
     const guest = bill?.order;
-    return { ...account, revision: row.revision, bill, ...(guest && {
+    return { ...account, revision: row.revision, bill: visibleBill(bill, user.role), ...(guest && {
       guest: guest.guest || account.guest, phone: guest.guestPhone ?? account.phone,
       guestId: guest.guestId, guests: guest.covers,
     }) };
@@ -75,7 +77,8 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       if (receipt.signature !== signature) fail('This submission ID was already used.');
       const saved = await OrderModel.findById(receipt.orderId).session(session).lean();
       if (!saved?.room || saved.status !== 'Cancelled' && !canRead(saved, user)) fail('This food bill is no longer available.');
-      return { account: { ...saved.room as RoomFoodAccount, revision: saved.revision }, removed: saved.status === 'Cancelled' };
+      const account = saved.room as RoomFoodAccount;
+      return { account: { ...account, bill: visibleBill(account.bill, user.role), revision: saved.revision }, removed: saved.status === 'Cancelled' };
     }
     const row = request.id ? await OrderModel.findById(request.id).session(session).lean() : null;
     const saved = row?.room as RoomFoodAccount | undefined;
@@ -139,7 +142,16 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
         if (!target.table || target.tableReleased || target.status !== 'Food served') fail('This meal has no table to release.');
         target.tableReleased = true; label = 'Room meal table released';
       }
+    } else if (action.type === 'adjustment') {
+      if (user.role !== 'Owner') throw new ApiError(403, 'Only the Owner can change the price adjustment.');
+      const adjustment = roomPriceAdjustment(account, action.discount, user.name);
+      if (adjustment.error) fail(adjustment.error);
+      account.discount = adjustment.discount;
+      label = adjustment.discount ? 'Room food discount applied' : 'Room food discount removed';
+      detail = adjustment.discount?.reason ?? saved?.discount?.reason ?? '';
     } else if (action.type === 'payment') {
+      if (action.method === 'Card') throw new ApiError(400, 'Choose Cash or UPI.');
+      if (roomAdjustmentNeedsReview(account)) fail('Ask the Owner to review the price adjustment before recording payment.');
       if (action.amount > roomTotals(account).balance) fail('Enter an amount up to the remaining balance.');
       if (account.payments.length >= 100) fail('This food bill has reached its payment entry limit.');
       account.payments.push({ id: request.requestId, amount: action.amount, method: action.method, date: serviceDay(), at: now });
@@ -156,6 +168,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       removed = true; label = 'Room food bill cancelled'; detail = action.reason;
     } else if (action.type === 'issue') {
       const amounts = roomTotals(account);
+      if (roomAdjustmentNeedsReview(account, amounts.subtotal)) fail('Ask the Owner to review the price adjustment before issuing.');
       if (!roomItems(account).length || amounts.balance !== 0 || account.meals.some(item => item.status === 'Draft')) fail('Save at least one meal, remove any drafts and settle the balance before issuing.');
       if (!action.confirmedServed && account.meals.some(item => item.status !== 'Food served')) fail('Confirm that the meals were served.');
       const settings = await business(session);
@@ -171,6 +184,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       const id = 'SR' + series + '/' + String(sequence!.value).padStart(6, '0');
       account.meals.forEach(item => { item.status = 'Food served'; });
       account.bill = roomInvoice(account, id);
+      if (action.gstReviewReason !== undefined) account.bill.gstReview = action.gstReviewReason === null ? null : { at: now, by: user.name, reason: action.gstReviewReason };
       await InvoiceModel.create([{ _id: id, orderId: account.id, date: account.bill.date, payload: clean(account.bill) }], { session });
       label = 'Room food bill issued'; detail = id;
     }
@@ -194,13 +208,13 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       ? { ...previousOrder, revision, updatedAt: now, roomTables: held, events: [...(previousOrder.events ?? []), entry] }
       : { ...emptyVisit(user.role), id: account.id, kind: 'Room guest food', roomLabel: account.room, roomTables: held,
         date: account.date, time: account.meals[0]?.time ?? '', guest: account.guest, guestPhone: account.phone, guestId: account.guestId,
-        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, roundToRupee: account.roundToRupee,
+        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, discount: account.discount, roundToRupee: account.roundToRupee,
         payments: account.payments, paymentReversals: account.paymentReversals, events: account.events,
         status, revision, updatedAt: now };
     await OrderModel.updateOne({ _id: account.id }, { $set: { room: clean(account), payload: clean(order), status, roomTables: held,
       table: '', occupied: held.length > 0, revision } }, { upsert: true, session });
     await RoomCommandModel.create([{ _id: request.requestId, signature, orderId: account.id, expiresAt: new Date(Date.now() + 7 * 86400_000) }], { session });
     await AuditModel.create([{ actor: user.name, action: label, entityId: account.id, detail }], { session });
-    return { account, removed };
+    return { account: { ...account, bill: visibleBill(account.bill, user.role) }, removed };
   });
 }

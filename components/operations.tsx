@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, defaultStaffDiscountLimit, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
@@ -174,7 +174,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [companionsChanged, dictating]);
-  return <><Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={requestClose}><Form formRef={formElement} close={requestClose} label="Save customer" submitDisabled={dictating} onSave={async form => {
+  return <><Dialog title={guest ? 'Edit customer' : 'New customer'} description={preview ? 'Saved only in this room-food preview.' : 'Save contact details for future visits.'} close={requestClose} onBackdrop={requestClose}><Form formRef={formElement} close={requestClose} label="Save customer" submitDisabled={dictating} onSave={async form => {
     if (saving.current) return;
     const name = fieldValue(form, 'name'), rawPhone = fieldValue(form, 'phone');
     if (!name) return 'Enter the customer’s name.';
@@ -397,12 +397,10 @@ export function Settings({ business, update, notify, persist }: { business: Busi
       if (saving) return;
       const form = new FormData(event.currentTarget), taxRate = gstComponent;
       const name = fieldValue(form, 'name'), address = fieldValue(form, 'address');
-      const staffDiscountLimit = parseMoney(fieldValue(form, 'staffDiscountLimit')) / 100;
       if (!name || !address || !gstRate.trim() || !Number.isFinite(taxRate) || taxRate < 0 || taxRate > 50) { setError('Enter valid restaurant details and a total GST rate from 0 to 100%.'); return; }
-      if (!Number.isFinite(staffDiscountLimit) || staffDiscountLimit < 0 || staffDiscountLimit > 100) { setError('Enter a staff discount limit from 0 to 100%.'); return; }
       const gstin = fieldValue(form, 'gstin').toUpperCase();
       if (taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(gstin)) { setError('Enter a valid 15-character GSTIN.'); return; }
-      const next = { ...business, name, address, taxRate, staffDiscountLimit, phone: fieldValue(form, 'phone'), gstin, footer: fieldValue(form, 'footer'), contactSync: form.has('contactSync') };
+      const next = { ...business, name, address, taxRate, phone: fieldValue(form, 'phone'), gstin, footer: fieldValue(form, 'footer'), contactSync: form.has('contactSync') };
       setSaving(true); setError('');
       try {
         const saved = persist ? await persist(next) : next;
@@ -416,7 +414,6 @@ export function Settings({ business, update, notify, persist }: { business: Busi
       <p className="hint wide" role="status">{gstRate && Number.isFinite(gstComponent) ? `CGST ${gstComponent}% + SGST ${gstComponent}%.` : 'Enter the combined GST percentage.'}</p>
       <p className="hint wide"><strong>Saved total GST: {business.taxRate * 2}%.</strong> Enter 5 for 5% combined GST. Existing orders and issued bills keep their recorded rate.</p>
       <Field label="Bill footer" wide><input name="footer" defaultValue={business.footer} /></Field></div></fieldset>
-      <fieldset className="settings-group"><legend>Discount approval</legend><Field label="Staff discount limit (%)"><input name="staffDiscountLimit" type="number" step="0.01" min={0} max={100} required defaultValue={business.staffDiscountLimit ?? defaultStaffDiscountLimit} /></Field><p className="hint">Above this percentage, the owner must approve the discount in Checkout.</p></fieldset>
       <fieldset className="settings-group"><legend>Automatic contact sync</legend><label className="check-field"><input name="contactSync" type="checkbox" defaultChecked={business.contactSync} /> Sync customers to Google when saved on this browser</label>
       <p className="hint">Only the phone contact note syncs. Additional contacts sync individually if selected. Existing Google contacts are never deleted from Sweet Rascal.</p></fieldset>
       {error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>

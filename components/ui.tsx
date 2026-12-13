@@ -21,11 +21,14 @@ export function Field({ label, children, wide = false }: { label: string; childr
   return <div className={'field' + (wide ? ' wide' : '')}><label htmlFor={id}>{label}</label>{isValidElement<{ id?: string }>(children) ? cloneElement(children, { id }) : children}</div>;
 }
 
-export function Dialog({ title, description, close, children, large }: { title: string; description?: string; close: () => void; children: ReactNode; large?: boolean }) {
+export function Dialog({ title, description, close, children, large, onBackdrop }: {
+  title: string; description?: string; close: () => void; children: ReactNode; large?: boolean; onBackdrop?: () => void;
+}) {
   return <dialog ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => {
     if (event.target === event.currentTarget) { event.preventDefault(); close(); }
   }}
-    onClick={event => { if (event.target === event.currentTarget) close(); }} aria-label={title} className={large ? 'dialog large' : 'dialog'}>
+    onClick={event => { if (event.target === event.currentTarget) onBackdrop?.(); }}
+    aria-label={title} className={large ? 'dialog large' : 'dialog'}>
     <div className="dialog-body"><div className="dialog-title"><div><h2>{title}</h2>{description && <p>{description}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={close}><X size={20} /></button></div>{children}</div>
   </dialog>;
 }

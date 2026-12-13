@@ -9,6 +9,7 @@ import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client
 import { Badge, DataTable, Empty, Field, Title, type Column } from './ui';
 import { TicketCard } from './ticket-card';
 import { WorkspaceSkeleton } from './workspace-skeleton';
+import { GstReport } from './gst-report';
 import '../app/history.css';
 
 const statuses = ['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'];
@@ -26,9 +27,17 @@ function rowTime(row: HistoryRow) {
   return [validDay(row.date) ? shortDate(row.date) : row.date, row.time].filter(Boolean).join(' · ');
 }
 
-export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 }: {
+type HistoryProps = {
   resource: HistoryResource; role: Role; onBill: (id: string) => void; onOrder: (id: string) => void; refresh?: number;
-}) {
+};
+
+export function ConnectedHistory(props: HistoryProps) {
+  const tab = useSearchParams().get('tab');
+  if (props.resource === 'sales' && props.role === 'Owner' && tab === 'gst') return <GstReport onBill={props.onBill} refresh={props.refresh} />;
+  return <HistoryView {...props} />;
+}
+
+function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryProps) {
   const pathname = usePathname(), searchParams = useSearchParams();
   const urlQuery = searchParams.toString();
   const [navigationPending, startTransition] = useTransition();
@@ -168,7 +177,9 @@ export function ConnectedHistory({ resource, role, onBill, onOrder, refresh = 0 
       action={<><button type="button" className="btn primary" disabled={!data?.items.length || exporting} onClick={() => void download('xlsx')}><Download size={17} aria-hidden="true" />Download Excel</button><button type="button" className="btn secondary" disabled={!data?.items.length || exporting} onClick={() => void download('csv')}>Download CSV</button></>} />
     <section className="panel ch-filters" aria-label="History filters">
       {resource === 'sales' && <div className="chips ch-tabs" aria-label="Report views">{(['sales', 'refunds', 'activity'] as const).map(value => <button type="button" key={value} className={active === value ? 'active' : ''} aria-pressed={active === value}
-        onClick={() => update({ tab: value, ...(value === 'activity' ? { method: null, status: null, sort: ['newest', 'oldest'].includes(sort) ? sort : 'newest' } : { status: null }) })}>{labels[value]}</button>)}</div>}
+        onClick={() => update({ tab: value, ...(value === 'activity' ? { method: null, status: null, sort: ['newest', 'oldest'].includes(sort) ? sort : 'newest' } : { status: null }) })}>{labels[value]}</button>)}
+        {role === 'Owner' && <button type="button" onClick={() => update({ tab: 'gst', review: 'marked', sort: null, status: null, customer: null })}>GST</button>}
+      </div>}
       <div className="ch-range-bar"><span><CalendarDays size={17} aria-hidden="true" />{validDay(from) && validDay(to) ? `${shortDate(from)} – ${shortDate(to)} · ${from.slice(0, 4)}${from.slice(0, 4) !== to.slice(0, 4) ? '–' + to.slice(0, 4) : ''}` : 'Choose a valid date range'}</span>
         <button type="button" className="btn secondary ch-filter-toggle" aria-expanded={filtersOpen} aria-controls={filterId} onClick={() => setFiltersOpen(value => !value)}><Filter size={16} aria-hidden="true" />{filtersOpen ? 'Hide Filters' : 'Filters'}</button></div>
       <label className="search ch-search"><Search size={18} aria-hidden="true" /><input type="search" name="history-search" autoComplete="off" spellCheck={false} maxLength={80} aria-label="Search history" placeholder={active === 'activity' ? 'Search order, staff or action…' : 'Search bill, guest or reference…'} value={search} onChange={event => setDraft({ base: query, value: event.target.value })} /></label>

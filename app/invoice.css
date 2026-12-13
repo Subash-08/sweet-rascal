@@ -83,7 +83,7 @@
   font-size: 1em;
 }
 
-.sr-invoice-number { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.sr-invoice-number { font-size: .94em; white-space: nowrap; }
 .sr-invoice-number b { font-size: 1.05em; }
 .sr-invoice-version { font-weight: 700; color: var(--sr-red); }
 
@@ -109,10 +109,11 @@
   justify-content: center;
   gap: 4px;
   color: var(--sr-red);
-  font-weight: 800;
+  font-family: var(--font-playfair, Georgia), Georgia, serif;
+  font-style: italic;
+  font-weight: 750;
   font-size: clamp(19px, 2.2vw, 28px);
-  letter-spacing: .025em;
-  text-transform: uppercase;
+  letter-spacing: .015em;
 }
 
 .sr-invoice-mark svg {
@@ -302,9 +303,14 @@
 .sr-invoice-welcome {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
-  align-items: flex-start;
-  padding: 6px 8px;
+  align-items: center;
+  text-align: center;
+  padding: 9px 8px 6px;
+}
+
+.sr-invoice-welcome .sr-invoice-script + p {
+  margin-top: auto;
+  padding-top: 22px;
 }
 
 .sr-invoice-status {
@@ -389,16 +395,31 @@
 .sr-invoice-sheet .sr-invoice-choices {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px 12px;
+  justify-content: space-between;
+  gap: 5px 9px;
   padding: 5px 8px;
-  font-size: .9em;
+  font-size: .98em;
 }
 
-.sr-invoice-choices + .sr-invoice-choices {
+.sr-invoice-choices .sr-invoice-tick > span:first-child {
+  letter-spacing: .025em;
+  word-spacing: -.05em;
+}
+
+.sr-invoice-relationship {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 8px;
+}
+
+.sr-invoice-relationship .sr-invoice-choices { width: 75%; }
+
+.sr-invoice-relationship + .sr-invoice-choices {
   border-top: 1px solid var(--sr-rule);
 }
 
-.sr-invoice-end-box { margin-inline-start: auto; }
+.sr-invoice-end-box { flex-shrink: 0; }
 
 .sr-invoice-turn-over {
   padding-top: 5px;
@@ -490,6 +511,7 @@
   .sr-invoice-welcome {
     border-top: 1px solid var(--sr-rule);
   }
+  .sr-invoice-relationship .sr-invoice-choices { width: auto; }
   .sr-invoice-items,
   .sr-invoice-items tbody { display: block; }
   .sr-invoice-items .sr-invoice-blank-rows { display: none; }

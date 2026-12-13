@@ -86,7 +86,7 @@ module.exports = async function seedDemo(connection, { initialData, emptyVisit, 
     order.servedAt = order.takenAt;
     const amount = payable(order, order.taxRate);
     order.payments = i % 4 === 0 ? [{ method: 'Cash', amount: 20000, date }, { method: 'UPI', amount: amount - 20000, date }]
-      : [{ method: ['Cash', 'UPI', 'Card'][i % 3], amount, date }];
+      : [{ method: ['Cash', 'UPI'][i % 2], amount, date }];
     if (guest?._id === guests[0]._id) Object.assign(order, { hometown: 'Salem', pet: 'Buddy', breed: 'Beagle' });
     const billId = 'SR-DEMO-' + String(i + 1).padStart(3, '0');
     order.events = [event(order.id + '-taken', 'Order taken', order.takenAt), event(order.id + '-issued', 'Bill issued', order.takenAt, billId)];

@@ -58,16 +58,19 @@
 }
 
 .ow-dish.dish-card {
-  padding: 12px;
-  min-height: 120px;
+  padding: 12px 14px 10px;
+  min-height: 96px;
+  gap: 6px;
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
-.ow-dish strong { font-size: 1.02rem; }
-.ow-dish .dish-bottom { align-items: center; font-variant-numeric: tabular-nums; }
+.ow-dish strong { font-size: clamp(1.2rem, 1.05rem + .35vw, 1.35rem); line-height: 1.25; }
+.ow-dish .dish-bottom { padding-top: 7px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.ow-dish .dish-bottom b { font-size: 1rem; }
 .ow-dish:disabled { opacity: 1; background: #f5efeb; }
 .ow-dish:disabled strong, .ow-dish:disabled b { color: var(--muted); }
-.ow-add { display: inline-flex; }
+.ow-add { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--accent-soft); flex-shrink: 0; }
+.ow-add svg { padding: 0; background: none; }
 .ow-sold-out { font-size: .78rem; font-weight: 700; color: var(--accent-deep); text-align: right; }
 .ow-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .ow-fields:last-child { margin-bottom: 0; }
@@ -108,6 +111,20 @@
 }
 .ow-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .ow-actions .primary { flex-grow: 1; }
+.ow-visit-reminder {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 0 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: .88rem;
+}
+.ow-visit-reminder > svg { color: var(--accent); }
+.ow-visit-reminder p { color: var(--muted); margin-top: 2px; }
 .ow-error { margin: 8px 0; }
 .ow-mobile-bar { display: none; }
 
@@ -174,6 +191,9 @@
 }
 @container order-workspace (max-width: 390px) {
   .ow-fields { grid-template-columns: minmax(0, 1fr); }
+  .ow-visit .section-head { flex-wrap: wrap; }
+  .ow-visit-reminder { grid-template-columns: auto minmax(0, 1fr); }
+  .ow-visit-reminder > button { grid-column: 2; justify-self: start; }
 }
 @media (max-width: 930px) {
   .ow-mobile-bar { bottom: calc(60px + env(safe-area-inset-bottom)); }

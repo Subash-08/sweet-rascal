@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Banknote, Check, CreditCard, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Banknote, Check, ClipboardList, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
 import { hasPendingPayment } from '../lib/payment-retry';
-import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
+import { GstReviewField } from './gst-review';
+import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
 import { Badge, Dialog, Empty, Field, SearchInput, Title } from './ui';
@@ -39,6 +40,7 @@ type OrderEditorProps = {
   save: (visit: Visit) => SaveResult;
   checkout: (visit: Visit) => SaveResult;
   addGuest: () => void;
+  editGuest: () => void;
   staff?: Staff[];
   atBillingDesk?: boolean;
   onProgress?: (visit: Visit, action: ProgressAction) => SaveResult;
@@ -49,7 +51,7 @@ const localClock = (date: Date) => new Intl.DateTimeFormat('en-GB', {
 }).format(date);
 
 export function OrderEditor({
-  order, update, data, cancel, save, checkout, addGuest, staff, onProgress, atBillingDesk, connected = false, rememberCustomer,
+  order, update, data, cancel, save, checkout, addGuest, editGuest, staff, onProgress, atBillingDesk, connected = false, rememberCustomer,
 }: OrderEditorProps) {
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
@@ -64,6 +66,7 @@ export function OrderEditor({
   const [prefillGuestId, setPrefillGuestId] = useState('');
   const autoFilled = useRef<VisitPreferences>({});
   const autoFilledGuest = useRef('');
+  const visitHeading = useRef<HTMLHeadingElement>(null);
 
   const parcel = order.kind === 'Parcel';
   const preorder = order.source !== 'Walk-in';
@@ -97,6 +100,17 @@ export function OrderEditor({
   function patch(values: Partial<Visit>) {
     update({ ...order, ...values });
     setError('');
+  }
+
+  function changeVisitTime(field: 'time' | 'pickupTime' | 'seatedAt', time: string) {
+    const fallbackTime = field === 'seatedAt' ? order.time : parcel ? '' : order.seatedAt;
+    const suggestedSession = mealSessionAt(time || fallbackTime);
+    patch({ [field]: time, ...(suggestedSession ? { session: suggestedSession } : {}) });
+  }
+
+  function openVisitDetails() {
+    setStep('visit');
+    requestAnimationFrame(() => visitHeading.current?.focus());
   }
 
   function clearPreviousPreferences(guestId: string) {
@@ -173,8 +187,13 @@ export function OrderEditor({
 
   async function submit(action: ProgressAction | 'checkout', arrive = false) {
     if (saveLock.current) return;
+    if (action === 'checkout' && step === 'dishes' && missingVisitDetails.length) {
+      openVisitDetails();
+      return;
+    }
     const problem = validate(action, arrive);
     if (problem) {
+      if (!parcel && !order.covers && action !== 'draft') openVisitDetails();
       setError(problem);
       return;
     }
@@ -192,7 +211,10 @@ export function OrderEditor({
         else {
           visit.status = 'Open';
           visit.takenAt ??= at;
-          if (!parcel) visit.seatedAt ||= localClock(now);
+          if (!parcel && !visit.seatedAt) {
+            visit.seatedAt = localClock(now);
+            if (!order.session || order.session === mealSessionAt(order.time)) visit.session = mealSessionAt(visit.seatedAt) ?? visit.session;
+          }
         }
         break;
       case 'served':
@@ -238,6 +260,14 @@ export function OrderEditor({
     patch({ items: previous ? order.items.map(item => item.id === line.id ? line : item) : [...order.items, line] });
     setDishEditor(undefined);
   }
+
+  const missingVisitDetails = [
+    ...(!parcel && !order.covers ? ['guest count'] : []),
+    ...(!parcel && !upcoming && !order.seatedAt ? ['seating time'] : []),
+    ...(order.guestDetails !== 'Skipped' && !order.guest.trim() ? ['guest name'] : []),
+    ...(order.guestDetails !== 'Skipped' && !guestPhone.trim() ? ['phone number'] : []),
+  ];
+  const showVisitReminder = itemCount > 0 && !order.guestLeftAt && missingVisitDetails.length > 0;
 
   return <div className="order-workspace">
     <div className="ow-hero">
@@ -297,9 +327,8 @@ export function OrderEditor({
               onClick={() => line ? changeQuantity(line, 1) : patch({
                 items: [...order.items, { id: dish.id, name: dish.name, price: dish.price, quantity: 1 }],
               })}>
-              <span className={'dish-kind ' + (dish.kind === 'Non-veg' ? 'meat' : '')}>{dish.kind}</span>
               <strong>{dish.name}</strong>
-              <small>{dish.description}</small>
+              {dish.description && <small>{dish.description}</small>}
               <span className="dish-bottom"><b>{rupees(line?.price ?? dish.price, true)}</b>
                 {dish.available ? <span className="ow-add"><Plus size={17} aria-hidden="true" /></span> : <span className="ow-sold-out">Sold out</span>}
               </span>
@@ -307,7 +336,10 @@ export function OrderEditor({
           })}</div> : <Empty title="No dishes match" detail="Try a different search or add a special dish." />}
         </>}
       </section> : <section className="panel ow-visit" aria-label="Guest and visit details">
-        <div className="section-head"><h2>Guest details</h2><button className="btn secondary" onClick={addGuest}><Plus size={16} /> Add customer</button></div>
+        <div className="section-head"><h2 ref={visitHeading} tabIndex={-1}>Guest details</h2><div className="row">
+          {order.guestId && <button type="button" className="btn secondary" onClick={editGuest}><Pencil size={16} aria-hidden="true" /> Edit customer</button>}
+          <button type="button" className="btn secondary" onClick={addGuest}><Plus size={16} aria-hidden="true" /> Add customer</button>
+        </div></div>
         <div className="ow-fields">
           <CustomerSearch guests={data.guests} connected={connected} selected={{ id: order.guestId, name: order.guest }} onSelect={guest => {
             if (guest) rememberCustomer?.(guest);
@@ -324,6 +356,7 @@ export function OrderEditor({
             <option>Pending</option><option disabled={!order.guest.trim()}>Collected</option><option>Skipped</option>
           </select></Field>
         </div>
+        {!order.guestId && <p className="hint">Name and phone entered here apply to this visit. Use Add customer to save them for future visits.</p>}
         <h2>Visit details</h2>
         <div className="ow-fields">
           {!parcel && <>
@@ -333,10 +366,10 @@ export function OrderEditor({
               onChange={event => patch({ extraCovers: event.target.value === '' ? undefined : Number(event.target.value) })} /></Field>
           </>}
           <Field label={parcel ? 'Pickup date' : 'Visit date'}><input type="date" value={order.date} onChange={event => patch({ date: event.target.value })} /></Field>
-          {parcel ? <Field label="Pickup time"><input type="time" value={order.pickupTime ?? order.time} onChange={event => patch({ pickupTime: event.target.value })} /></Field> :
+          {parcel ? <Field label="Pickup time"><input type="time" value={order.pickupTime ?? order.time} onChange={event => changeVisitTime('pickupTime', event.target.value)} /></Field> :
             <>
-              <Field label="Appointment time"><input type="time" value={order.time} onChange={event => patch({ time: event.target.value })} /></Field>
-              <Field label="Seated at"><input type="time" value={order.seatedAt} onChange={event => patch({ seatedAt: event.target.value })} /></Field>
+              <Field label="Appointment time"><input type="time" value={order.time} onChange={event => changeVisitTime('time', event.target.value)} /></Field>
+              <Field label="Seated at"><input type="time" value={order.seatedAt} onChange={event => changeVisitTime('seatedAt', event.target.value)} /></Field>
             </>}
           <Field label="Meal session"><select value={order.session} onChange={event => patch({ session: event.target.value })}>
             {sessions.map(session => <option key={session}>{session}</option>)}
@@ -391,6 +424,11 @@ export function OrderEditor({
           <p className="hint">Dish total changed. Review the discount in checkout before recording payment.</p>}
         {due < 0 && <p className="error">Recorded amount exceeds total by {rupees(-due, true)}.</p>}
         {error && <p className="error ow-error" role="alert">{error}</p>}
+        {showVisitReminder && step !== 'visit' && <div className="ow-visit-reminder">
+          <ClipboardList size={19} aria-hidden="true" />
+          <div><strong>Visit details to check</strong><p>Missing {missingVisitDetails.join(', ')}.</p></div>
+          <button type="button" className="btn secondary compact" onClick={openVisitDetails}>Review details</button>
+        </div>}
         <div className="ow-actions" inert={saving} aria-busy={saving}>
           <button className="btn secondary" onClick={() => submit('draft')}>{order.status === 'Draft' || !order.id ? 'Save draft' : 'Save changes'}</button>
           {upcoming ? <button className="btn secondary" onClick={() => submit('taken')}>Save pre-order</button> :
@@ -474,55 +512,50 @@ function DishEditor({ line, close, save, priceOnly = false }: { line?: Line; clo
   </Dialog>;
 }
 
-const methodIcons = { Cash: Banknote, UPI: Smartphone, Card: CreditCard };
+const methodIcons = { Cash: Banknote, UPI: Smartphone };
 
-function DiscountEditor({ discount, role, limit, stale, close, save }: {
-  discount?: Discount; role: Role; limit: number; stale: boolean; close: () => void;
-  save: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>, approve?: boolean) => SaveResult;
+export function DiscountEditor({ discount, close, save }: {
+  discount?: Discount; close: () => void;
+  save: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>) => SaveResult;
 }) {
   const [kind, setKind] = useState(discount?.kind ?? 'percent');
   const [entry, setEntry] = useState(discount ? String(discount.kind === 'amount' ? discount.value / 100 : discount.value) : '');
   const [reason, setReason] = useState(discount?.reason ?? '');
   const [error, setError] = useState('');
-  const readOnly = Boolean(discount?.pending && !stale);
-  const submit = async (input?: Pick<Discount, 'kind' | 'value' | 'reason'>, approve?: boolean) => {
-    setError(await save(input, approve) ?? '');
+  const submit = async (input?: Pick<Discount, 'kind' | 'value' | 'reason'>) => {
+    setError(await save(input) ?? '');
   };
   return <Dialog title="Bill discount" close={close}>
     <form className="ow-dish-editor" onSubmit={event => {
       event.preventDefault();
-      if (readOnly) return;
       const amount = parseMoney(entry);
       submit({ kind, value: kind === 'percent' ? amount / 100 : amount, reason });
     }}>
-      <p className="hint">Discounts reduce the dish subtotal before tax. Staff discounts over {limit}% require owner approval.</p>
-      <Field label="Discount type"><select disabled={readOnly} value={kind} onChange={event => { setKind(event.target.value as Discount['kind']); setEntry(''); }}><option value="percent">Percentage</option><option value="amount">Fixed amount</option></select></Field>
-      <Field label={kind === 'percent' ? 'Discount (%)' : 'Discount amount (₹)'}><input required readOnly={readOnly} inputMode="decimal" value={entry} onChange={event => setEntry(event.target.value)} /></Field>
-      <Field label="Discount reason"><input required readOnly={readOnly} maxLength={240} value={reason} onChange={event => setReason(event.target.value)} /></Field>
-      {readOnly && role !== 'Owner' && <p className="hint">Ask the owner to reopen this order in Billing. You can withdraw the request to continue without a discount.</p>}
+      <p className="hint">Discounts reduce the dish subtotal before tax.</p>
+      <Field label="Discount type"><select value={kind} onChange={event => { setKind(event.target.value as Discount['kind']); setEntry(''); }}><option value="percent">Percentage</option><option value="amount">Fixed amount</option></select></Field>
+      <Field label={kind === 'percent' ? 'Discount (%)' : 'Discount amount (₹)'}><input required inputMode="decimal" value={entry} onChange={event => setEntry(event.target.value)} /></Field>
+      <Field label="Discount reason"><input required maxLength={240} value={reason} onChange={event => setReason(event.target.value)} /></Field>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions">
-        {discount && <button type="button" className="btn secondary" onClick={() => submit()}>{discount.pending ? 'Withdraw request' : 'Remove discount'}</button>}
-        {readOnly ? role === 'Owner' && discount && <button type="button" className="btn primary" onClick={() => submit(discount, true)}>Approve discount</button> :
-          <button className="btn primary" type="submit">{role === 'Owner' ? 'Apply discount' : 'Save or request approval'}</button>}
+        {discount && <button type="button" className="btn secondary" onClick={() => submit()}>Remove discount</button>}
+        <button className="btn primary" type="submit">Apply discount</button>
       </div>
     </form>
   </Dialog>;
 }
 
-export function Checkout({ order, taxRate, role, staffDiscountLimit, close, complete, onPayment, connected, onDiscountChange, onLineChange }: {
+export function Checkout({ order, taxRate, role, close, complete, onPayment, connected, onDiscountChange, onLineChange }: {
   order: Visit;
   taxRate: number;
   role: Role;
-  staffDiscountLimit: number;
   close: () => void;
-  complete: (payments: Payment[]) => SaveResult;
+  complete: (payments: Payment[], gstReviewReason?: string | null) => SaveResult;
   connected?: boolean;
   onPayment: (action?: { type: 'payment'; amount: number; method: Method } | { type: 'reverse-payment'; index: number; reason: string }) => Promise<Payment[]>;
-  onDiscountChange: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>, approve?: boolean) => SaveResult;
+  onDiscountChange: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>) => SaveResult;
   onLineChange: (line: Line) => SaveResult;
 }) {
-  const [method, setMethod] = useState<Method>('UPI');
+  const [method, setMethod] = useState<Method>(order.payments?.at(-1)?.method === 'Cash' ? 'Cash' : 'UPI');
   const [payments, setPayments] = useState<Payment[]>(order.payments ?? []);
   const [amount, setAmount] = useState('');
   const [error, setError] = useState('');
@@ -531,6 +564,7 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
   const [recovery, setRecovery] = useState(() => Boolean(connected && hasPendingPayment(order.id)));
   const [removeIndex, setRemoveIndex] = useState<number>();
   const [priceLine, setPriceLine] = useState<Line>();
+  const [gstReviewOverride, setGstReviewOverride] = useState<{ reason?: string }>();
   const [discountEditor, setDiscountEditor] = useState(false);
   const issueLock = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -547,6 +581,9 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
   const staleDiscount = Boolean(order.discount && order.discount.subtotal !== subtotal);
   const discountBlocked = Boolean(order.discount?.pending || staleDiscount);
   const remaining = billTotal + (order.tip ?? 0) - (order.advance?.amount ?? 0) - paid;
+  const defaultGstReview = payments.some(payment => payment.method === 'UPI' && payment.amount > 0) ||
+    order.advance?.method === 'UPI' && order.advance.amount > 0 || remaining > 0 && method === 'UPI';
+  const gstReviewReason = gstReviewOverride ? gstReviewOverride.reason : defaultGstReview ? '' : undefined;
   const enteredAmount = amount.trim() ? parseMoney(amount) : 0;
   const overpayment = enteredAmount > remaining;
   const cashChange = method === 'Cash' && overpayment;
@@ -573,7 +610,7 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
   async function issue() {
     if (!canIssue || issueLock.current) return;
     issueLock.current = true;
-    const success = await persist(() => complete(payments));
+    const success = await persist(() => complete(payments, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason));
     if (!success) {
       issueLock.current = false;
       return;
@@ -589,11 +626,11 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
         <ul>{order.items.map(line => <li key={line.id}><span>{line.quantity} × {line.name}<small className="checkout-unit">{rupees(line.price, true)} each</small></span><div className="checkout-line-actions"><b>{rupees(line.quantity * line.price, true)}</b><button className="text-button" aria-label={'Edit price for ' + line.name} onClick={() => setPriceLine(line)}><Pencil size={14} aria-hidden="true" /> Edit price</button></div></li>)}</ul>
       </details>
       <div className="checkout-discount">
-        <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>
-        {order.discount && <p className="hint">{staleDiscount ? 'Dish total changed. Review the discount before payment.' : order.discount.pending ? 'Waiting for owner approval. Payment is paused.' : 'Discount applied' + (order.discount.approver ? ' · Approved by ' + order.discount.approver : '')}</p>}
-        {order.discount && <button type="button" className="text-button" disabled={recovery || saving} onClick={async () => {
+        {role === 'Owner' && <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>}
+        {order.discount && <p className="hint">{discountBlocked ? 'The Owner needs to review this discount before payment.' : 'Discount applied' + (order.discount.approver ? ' · Applied by ' + order.discount.approver : '')}</p>}
+        {role === 'Owner' && order.discount && <button type="button" className="text-button" disabled={recovery || saving} onClick={async () => {
           if (await persist(() => onDiscountChange())) setAmount('');
-        }}>{order.discount.pending ? 'Withdraw request' : 'Remove adjustment'}</button>}
+        }}>Remove adjustment</button>}
       </div>
       <Totals order={order} taxRate={taxRate} paid={paid} />
       </section>
@@ -614,7 +651,10 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
           {methods.map(name => {
             const Icon = methodIcons[name];
             return <button key={name} type="button" aria-pressed={method === name}
-              className={method === name ? 'selected' : ''} onClick={() => setMethod(name)}><Icon size={19} />{name}</button>;
+              className={method === name ? 'selected' : ''} onClick={() => {
+                if (method !== name) setGstReviewOverride(undefined);
+                setMethod(name);
+              }}><Icon size={19} />{name}</button>;
           })}
         </div>
         <Field label="Payment amount (₹)"><input inputMode="decimal" placeholder={(remaining / 100).toFixed(2)} value={amount} onChange={event => { setAmount(event.target.value); setError(''); }} /></Field>
@@ -626,6 +666,8 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
           ? 'Give ' + rupees(enteredAmount - remaining, true) + ' back in change. Only the balance due will be recorded.'
           : 'The amount exceeds the balance by ' + rupees(enteredAmount - remaining, true) + '. Correct the amount before recording it.'}</p>}
       </form>}
+      <GstReviewField reason={gstReviewReason} onChange={reason => setGstReviewOverride({ reason })} />
+      {order.kind === 'Dine-in' && order.table && !order.guestLeftAt && <p className="hint">Issuing the paid bill automatically frees the dining table.</p>}
       {remaining < 0 && <p className="error" role="alert">Recorded amount exceeds the bill by {rupees(-remaining, true)}. Correct the payments or advance before issuing.</p>}
       {invalidOrder && <p className="error" role="alert">Add dishes and select a dining table for dine-in before issuing the bill.</p>}
       {error && <p className="error" role="alert">{error}</p>}
@@ -640,9 +682,9 @@ export function Checkout({ order, taxRate, role, staffDiscountLimit, close, comp
       if (problem) return problem;
       setPriceLine(undefined); setAmount(''); setError('');
     }} />}
-    {discountEditor && <DiscountEditor discount={order.discount} role={role} limit={staffDiscountLimit} stale={staleDiscount}
-      close={() => setDiscountEditor(false)} save={async (input, approve) => {
-        const problem = await onDiscountChange(input, approve);
+    {discountEditor && role === 'Owner' && <DiscountEditor discount={order.discount}
+      close={() => setDiscountEditor(false)} save={async input => {
+        const problem = await onDiscountChange(input);
         if (problem) return problem;
         setDiscountEditor(false); setAmount(''); setError('');
       }} />}

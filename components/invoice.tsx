@@ -23,6 +23,7 @@ export type BillPreviewProps = {
   close: () => void;
   backLabel?: string;
   canVoid: boolean;
+  refundPending?: boolean;
   onVoid: () => void;
   onShare?: (event: InvoiceShareEvent) => void;
   onDeparture?: () => void;
@@ -35,6 +36,7 @@ const relationshipOptions = ['Solo', 'Family', 'Friends', 'Girl Friend / ’s', 
 const ratingOptions = ['Super friendly', 'Friendly', 'Unfriendly', 'Reserved', 'Arrogant', 'Pain in the neck'];
 const paperAddress = ['# 5, Lover’s Lane, Yercaud - 636 601', 'Shevaroyan Hills, Madras Presidency'];
 const defaultAddress = /^#?\s*5,?\s+lover['’]s lane,\s*yercaud,\s*tamil nadu\s+636\s*601\.?$/i;
+const chefName = 'Com. Dr. Vishu Kaliappan';
 
 function formatDate(date: string) {
   return date ? shortDate(date) + ' ' + date.slice(0, 4) : '';
@@ -58,7 +60,8 @@ function Tick({ label, checked, extraBox }: { label: ReactNode; checked: boolean
 
 function PaymentTicks({ label, payments }: { label: string; payments: Payment[] }) {
   return <ul className="sr-invoice-payment-methods" aria-label={label}>
-    {methods.map(method => <Tick key={method} label={method} checked={payments.some(payment => payment.method === method && payment.amount > 0)} />)}
+    {[...methods, ...(payments.some(payment => payment.method === 'Card' && payment.amount > 0) ? ['Card'] : [])]
+      .map(method => <Tick key={method} label={method} checked={payments.some(payment => payment.method === method && payment.amount > 0)} />)}
   </ul>;
 }
 
@@ -66,10 +69,10 @@ function Choices({ options, value, label, relationship }: { options: string[]; v
   const selected = value?.trim();
   const normalized = selected?.toLowerCase();
   const labels = selected && !options.some(option => option.toLowerCase() === normalized) ? [...options, selected] : options;
-  return <ul className="sr-invoice-choices" aria-label={label}>
+  const choices = <ul className="sr-invoice-choices" aria-label={label}>
     {labels.map(option => <Tick key={option} label={option} checked={option.toLowerCase() === normalized} extraBox={relationship && option === 'Girl Friend / ’s'} />)}
-    {relationship && <li className="sr-invoice-box sr-invoice-end-box" aria-hidden="true" />}
   </ul>;
+  return relationship ? <div className="sr-invoice-relationship">{choices}<span className="sr-invoice-box sr-invoice-end-box" aria-hidden="true" /></div> : choices;
 }
 
 function InvoiceReverse() {
@@ -83,7 +86,7 @@ function InvoiceReverse() {
       <p>Nothing gives me (an absolute teetotaller) a bigger high, than seeing a 5 star rating followed by a lovely review. Your review would make me remember you forever; not that I wouldn&apos;t otherwise!</p>
     </div>
     <p className="sr-invoice-signoff"><strong>With warm regards,</strong></p>
-    <p className="sr-invoice-signoff">Com.Dr.Vishu Kaliapa<br />+91 94437 00000</p>
+    <p className="sr-invoice-signoff">{chefName}<br />+91 94437 00000</p>
   </section>;
 }
 
@@ -110,16 +113,19 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
     label: 'Advance', amount: advance, paymentMethods: <PaymentTicks label="Advance payment methods" payments={[order.advance]} />,
   });
   amountRows.push({
-    label: advance ? 'Balance paid' : 'Amount paid', amount: checkoutPaid,
+    label: advance ? 'Balance paid' : bill.roomFood && returned ? 'Amount collected' : 'Amount paid', amount: checkoutPaid,
     paymentMethods: <PaymentTicks label="Checkout payment methods" payments={bill.payments} />,
   });
   if (returned) amountRows.push(
     { label: 'Returned to customer', amount: -returned },
-    { label: 'Net amount paid', amount: paid + advance },
+    { label: bill.roomFood ? 'Net paid after refund' : 'Net amount paid', amount: paid + advance },
   );
   if (due) amountRows.push({ label: 'Balance due', amount: due, emphasis: true });
   const usedRows = Math.max(1, order.items.length) + (bill.roomFood?.groups.length ?? 0) * 2;
   const blankRows = Math.max(0, 12 - usedRows);
+  const invoiceDateTime = [formatDate(bill.date), bill.time].filter(Boolean).join(' @ ');
+  const footer = business.footer.trim();
+  const closingWord = footer.match(/\s+(Gramercy!)$/i);
   let dishNumber = 0;
   const dishRow = (item: Bill['order']['items'][number], key: string) => <tr className="sr-invoice-dish-row" key={key}>
     <td>{++dishNumber}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td data-label="Qty">{item.quantity}</td>
@@ -131,11 +137,11 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
       <header className="sr-invoice-head">
         <div className="sr-invoice-stamp">
           <strong>GSTIN: {business.gstin}</strong>
-          <span className="sr-invoice-number">Itemized bill no. <b>{bill.id}</b></span>
+          <span className="sr-invoice-number">Itemized bill No. <b>{bill.id}</b></span>
           {bill.roomFood && <span className="sr-invoice-version">Room guest food bill</span>}
           <ul aria-label="Guest record">
             <Tick label={<strong className="sr-invoice-blacklist">Blacklist</strong>} checked={order.blacklist === true} />
-            <Tick label="No need to blacklist" checked={order.blacklist === false} />
+            <Tick label="No need to blacklist" checked={order.blacklist !== true} />
           </ul>
         </div>
         <div className="sr-invoice-brand">
@@ -149,7 +155,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
       <div className="sr-invoice-visit">
         <dl className="sr-invoice-fields">
           {bill.roomFood && <><RuledField label="Room">{bill.roomFood.room}</RuledField><RuledField label="Meals from / to">{formatDate(bill.roomFood.from)}{bill.roomFood.from !== bill.roomFood.to ? ' – ' + formatDate(bill.roomFood.to) : ''}</RuledField></>}
-          <RuledField label="Dated">{[formatDate(bill.date), bill.time].filter(Boolean).join(' · ')}</RuledField>
+          <RuledField label="Dated">{invoiceDateTime}</RuledField>
           <RuledField label="Guest name">{order.guest}</RuledField>
           <RuledField label="Phone number">{order.guestPhone}</RuledField>
           {!bill.roomFood && <><RuledField label="Name of host">{order.host}</RuledField>
@@ -163,7 +169,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
             <RuledField label="Name of table">{tableName || (bill.roomFood ? '—' : 'Unassigned')}</RuledField>
           </div>
           {!bill.roomFood && <><RuledField label="Place of origin">{order.nativity}</RuledField>
-          <RuledField label="Date & time of appointment">{[formatDate(order.date), order.time || order.seatedAt].filter(Boolean).join(' · ')}</RuledField>
+          <RuledField label="Date & time of appointment">{invoiceDateTime}</RuledField>
           <RuledField label="Happy time started at">{order.seatedAt}</RuledField>
           <div className="sr-invoice-field-pair">
             <RuledField label="From">{order.hometown}</RuledField>
@@ -197,8 +203,8 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
         <div className="sr-invoice-settlement">
           <div className="sr-invoice-welcome">
             {(bill.voided || due > 0) && <strong className="sr-invoice-status">{bill.voided ? 'Voided' : 'Payment pending'}</strong>}
-            <p className="sr-invoice-script">{business.footer}</p>
-            <p>Com. Dr. Vishoo Kaliapa · Signature Chef &amp; Recipe Creator</p>
+            <p className="sr-invoice-script">{closingWord ? <>{footer.slice(0, closingWord.index)}<br />{closingWord[1]}</> : footer}</p>
+            <p>{chefName} · Signature Chef &amp; Recipe Creator</p>
           </div>
           <div className="sr-invoice-totals">
             {amountRows.map(({ label, amount, paymentMethods, emphasis }) => (
@@ -267,7 +273,7 @@ function ShareInvoice({ bill, close, onShare, download, downloading }: Pick<Bill
   );
 }
 
-export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, onVoid, onShare, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
+export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, refundPending, onVoid, onShare, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
   const [mono, setMono] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -330,9 +336,9 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
           <span>{refund.reason}{refund.cancelled ? ' · Bill cancelled' : ''}</span>
         </li>)}</ul>
       </section>}
-      {canVoid && !bill.voided && !billRefunds.some(refund => refund.cancelled) && returned < paid &&
-        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>Record refund</button></div>}
-      {onCorrect && !bill.voided && !billRefunds.some(refund => refund.cancelled) && <div className="sr-invoice-controls sr-invoice-admin">
+      {canVoid && (refundPending || !bill.voided && !billRefunds.some(refund => refund.cancelled) && returned < paid) &&
+        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>{refundPending ? 'Check or retry refund' : 'Record refund'}</button></div>}
+      {onCorrect && !refundPending && !bill.voided && !billRefunds.some(refund => refund.cancelled) && <div className="sr-invoice-controls sr-invoice-admin">
         <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>
       </div>}
       {!!bill.correctionVersion && <section className="panel sr-invoice-controls bill-adjustments">

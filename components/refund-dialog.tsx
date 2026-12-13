@@ -3,11 +3,13 @@
 import { useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { type Bill, type Method, type Refund, methods, parseMoney, refundableBalance, refundTotal, rupees, sumPayments } from '../lib/demo';
+import { hasPendingRefund, type RefundCommand } from '../lib/payment-retry';
 import { Dialog, Field } from './ui';
 
-export function RefundDialog({ bill, refunds, close, save }: {
+export function RefundDialog({ bill, refunds, close, save, connected }: {
   bill: Bill; refunds: Refund[]; close: () => void;
-  save: (input: { amount: number; method: Method; reason: string; cancelled: boolean; alreadyReturned: number; requestId: string }) => string | void | Promise<string | void>;
+  connected: boolean;
+  save: (input?: RefundCommand) => string | void | Promise<string | void>;
 }) {
   const paid = (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments);
   const alreadyReturned = refundTotal(refunds, bill.id);
@@ -19,25 +21,39 @@ export function RefundDialog({ bill, refunds, close, save }: {
   const [cancelled, setCancelled] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const attempt = useRef<{ payload: string; id: string }>(null);
+  const inFlight = useRef(false);
+  const [recovery, setRecovery] = useState(() => connected && hasPendingRefund(bill.id));
   const partialAmount = parseMoney(amount);
+  async function submit(input?: RefundCommand) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true); setError('');
+    try {
+      const failure = await save(input);
+      if (failure) setError(failure);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not record the refund. Please retry.');
+    } finally {
+      inFlight.current = false;
+      setRecovery(connected && hasPendingRefund(bill.id));
+      setSaving(false);
+    }
+  }
   return <Dialog title="Record refund" description={bill.id + ' · ' + (bill.order.guest || 'Guest')} close={() => { if (!saving) close(); }}>
-    <form onSubmit={async event => {
+    {recovery ? <>
+      <p className="hint">Check the previous refund before returning any more money to the customer.</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="dialog-actions">
+        <button type="button" className="btn secondary" disabled={saving} onClick={close}>Go back</button>
+        <button type="button" className="btn primary" disabled={saving} onClick={() => void submit()}>Check or retry refund</button>
+      </div>
+    </> : <form onSubmit={event => {
       event.preventDefault();
       if (saving) return;
       const value = mode === 'Full refund' ? remaining : partialAmount;
       if (!Number.isSafeInteger(value) || value <= 0 || value > remaining) { setError('Enter an amount up to ' + rupees(remaining, true) + '.'); return; }
       if (!reason.trim()) { setError('Add a short reason.'); return; }
-      setSaving(true);
-      const adjustment = { amount: value, method, reason: reason.trim(), cancelled: cancelled && value === remaining, alreadyReturned };
-      const payload = JSON.stringify(adjustment);
-      if (attempt.current?.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
-      try {
-        const failure = await save({ ...adjustment, requestId: attempt.current.id });
-        if (failure) setError(failure);
-      } catch (error) {
-        setError(error instanceof Error ? error.message : 'Could not record the refund. Please retry.');
-      } finally { setSaving(false); }
+      void submit({ billId: bill.id, amount: value, method, reason: reason.trim(), cancelled: cancelled && value === remaining, alreadyReturned });
     }}>
       <p className="refund-balance">Available to refund <strong>{rupees(remaining, true)}</strong></p>
       <fieldset className="form-grid form-fields" disabled={saving}>
@@ -53,6 +69,6 @@ export function RefundDialog({ bill, refunds, close, save }: {
       {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" className="btn secondary" disabled={saving} onClick={close}>Go back</button>
         <button className="btn primary" disabled={saving || remaining === 0}><RotateCcw size={17} aria-hidden="true" /> Confirm refund{cancelled ? ' and cancellation' : ''}</button></div>
-    </form>
+    </form>}
   </Dialog>;
 }

@@ -8,9 +8,18 @@ export const rolePages: Record<Role, readonly Page[]> = {
   Staff: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Customers', 'Menu', 'Settings', 'My profile'],
 };
 export const roleNames: Record<Role, string> = { Owner: 'Vishoo Kaliapa', Staff: 'Meera Rao' };
-export const methods = ['Cash', 'UPI', 'Card'] as const;
-export type Method = typeof methods[number];
+export const methods = ['Cash', 'UPI'] as const;
+export type Method = typeof methods[number] | 'Card';
+export type GstReview = { at: string; by: string; reason: string };
 export const sessions = ['Bed coffee', 'Breakfast', 'Brunch', 'Elevenses', 'Lunch', 'Lupper', 'High Tea', 'Supper', 'Dinner'];
+
+// Sweet Rascal service suggestions in IST. Dinner spans midnight until bed coffee.
+const mealSessionStarts = ['05:00', '07:00', '10:00', '11:00', '12:00', '15:30', '16:30', '18:00', '19:30'];
+export function mealSessionAt(time: string): string | undefined {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return;
+  const index = mealSessionStarts.findLastIndex(start => time >= start);
+  return sessions.at(index);
+}
 export const demoDay = '2026-11-13';
 export const timeZone = 'Asia/Kolkata';
 export const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -44,7 +53,7 @@ export type Visit = {
   discount?: Discount; events?: OrderEvent[]; readyForBilling?: boolean; staffId?: string; guestDetails?: 'Pending' | 'Collected' | 'Skipped';
    id: string; source: 'Walk-in' | 'Phone pre-order' | 'Online'; guestId: string; guest: string; table: string; covers: number; session: string; date: string; time: string; host: string; referral: string; pet: string; breed: string; seatedAt: string; notes: string; assigned: Role; items: Line[]; advance?: Payment; status: 'Draft' | 'Open' | 'Upcoming' | 'Billed' | 'Cancelled' };
 export type RoomFoodGroup = { id: string; date: string; session: string; time: string; items: Line[] };
-export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string; correctionVersion?: number; returnedAtCorrection?: number; returnedSalesAtCorrection?: number; returnedTaxAtCorrection?: number; roomFood?: { room: string; from: string; to: string; groups: RoomFoodGroup[] } };
+export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string; gstReview?: GstReview | null; correctionVersion?: number; returnedAtCorrection?: number; returnedSalesAtCorrection?: number; returnedTaxAtCorrection?: number; roomFood?: { room: string; from: string; to: string; groups: RoomFoodGroup[] } };
 export type Refund = { id: string; billId: string; amount: number; salesAmount: number; taxAmount: number; tipAmount: number; method: Method; reason: string; cancelled: boolean; at: string; actor: string };
 export type Business = { name: string; address: string; phone: string; gstin: string; footer: string; taxRate: number; contactSync: boolean; staffDiscountLimit?: number; revision?: number };
 export type Discount = { kind: 'percent' | 'amount'; value: number; reason: string; subtotal: number; approver?: string; pending: boolean };

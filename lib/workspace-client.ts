@@ -15,11 +15,15 @@ export async function workspaceRequest(path: string, options: RequestInit = {}) 
     ...options, cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...options.headers },
   });
-  const payload = await result.json();
   if (!result.ok) {
     if (path !== 'login') notifySessionExpired(result.status, version);
-    throw Object.assign(new Error(payload.message || 'The request failed. Please try again.'), { status: result.status });
+    const payload = await result.json().catch(() => null);
+    throw Object.assign(new Error(payload?.message || 'The server could not complete the request. Please try again.'), { status: result.status });
   }
+  const payload = await result.json().catch(error => {
+    if (options.signal?.aborted) throw error;
+    throw new Error('The server returned an unexpected response. Please try again.');
+  });
   if (path === 'login' || path === 'logout') sessionVersion += 1;
   return payload;
 }

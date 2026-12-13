@@ -1,5 +1,6 @@
 import 'server-only';
 import { csvResponse, xlsxResponse } from './tabular-export';
+import { visibleBill } from './bill-visibility';
 import { createHash } from 'node:crypto';
 import type { PipelineStage } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
@@ -43,7 +44,7 @@ function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
 
 /** Math.round(nonnegative paise) uses half-up rounding. MongoDB $round uses
  * bankers rounding, so use floor(x + .5) to match the shared billing domain. */
-function financialStages(): PipelineStage[] {
+export function financialStages(): PipelineStage[] {
   return [
     { $set: { _subtotal: { $sum: { $map: { input: '$payload.order.items', as: 'line', in: { $multiply: ['$$line.price', '$$line.quantity'] } } } } } },
     { $set: { _saving: { $cond: [{ $and: [{ $eq: ['$payload.order.discount.pending', false] }, { $eq: ['$payload.order.discount.subtotal', '$_subtotal'] }] },
@@ -56,10 +57,10 @@ function financialStages(): PipelineStage[] {
     { $set: { _total: { $add: ['$_sales', '$_tip'] } } },
   ];
 }
-function billStatusStages(idField: string, totalField: string, voided: object): (PipelineStage.Lookup | PipelineStage.Set)[] {
+export function billStatusStages(idField: string, totalField: string, voided: object): (PipelineStage.Lookup | PipelineStage.Set)[] {
   return [
     { $lookup: { from: RefundModel.collection.name, localField: idField, foreignField: 'billId', pipeline: [
-      { $group: { _id: null, amount: { $sum: '$payload.amount' }, cancelled: { $max: '$payload.cancelled' } } },
+      { $group: { _id: null, amount: { $sum: '$payload.amount' }, tax: { $sum: '$payload.taxAmount' }, cancelled: { $max: '$payload.cancelled' } } },
     ], as: '_refunds' } },
     { $set: { _returned: { $ifNull: [{ $arrayElemAt: ['$_refunds.amount', 0] }, 0] }, _cancelled: { $ifNull: [{ $arrayElemAt: ['$_refunds.cancelled', 0] }, false] } } },
     { $set: { status: { $switch: { branches: [
@@ -237,7 +238,11 @@ export async function invoiceDetail(id: string, user: WorkspaceUser) {
   const order = await OrderModel.findById(record.orderId).select('payload').lean();
   if (user.role !== 'Owner' && record.date !== serviceDay() && (!order || !occupiesTable(order.payload as Visit) && !(order.payload as Visit).roomTables?.length)) throw new ApiError(403, 'Only the owner can open historical bills.');
   const refunds = await RefundModel.find({ billId: id }).select('payload').sort({ createdAt: 1 }).lean();
-  return { bill: (record.correctedPayload ?? record.payload) as Bill, originalBill: record.payload as Bill, corrections: record.corrections ?? [], order: order?.payload as Visit | undefined, refunds: refunds.map(row => row.payload) };
+  const corrections = record.corrections ?? [];
+  return { bill: visibleBill((record.correctedPayload ?? record.payload) as Bill, user.role),
+    originalBill: visibleBill(record.payload as Bill, user.role),
+    corrections: user.role === 'Owner' ? corrections : corrections.map(({ id, at, actor, reason }) => ({ id, at, actor, reason })),
+    order: order?.payload as Visit | undefined, refunds: refunds.map(row => row.payload) };
 }
 export async function orderDetail(id: string, user: WorkspaceUser) {
   if (!id || id.length > 100) throw new ApiError(400, 'Choose an order.');
@@ -283,9 +288,13 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
   }
   if (trendOnly) return { trend: formatTrend(await trendQuery()) };
   const activeMatch = { status: 'Open', 'payload.guestLeftAt': { $in: [null, ''] } };
+  const findCancellation: PipelineStage.Lookup = { $lookup: { from: RefundModel.collection.name, localField: '_id', foreignField: 'billId',
+    pipeline: [{ $match: { 'payload.cancelled': true } }, { $limit: 1 }, { $project: { _id: 1 } }], as: '_cancellation' } };
+  const activeBill = { $eq: [{ $size: '$_cancellation' }, 0] };
+  const activeValue = (value: number | string | object) => ({ $cond: [activeBill, value, 0] });
   const guestCount = { $add: [{ $ifNull: ['$payload.order.covers', 0] }, { $ifNull: ['$payload.order.extraCovers', 0] }] };
   const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, guestCount] };
-  type Daily = { _id: string; sales: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number };
+  type Daily = { _id: string; sales: number; salesForAverage: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number };
   const billRange = base(from, to);
   const sameTrend = trendFrom === from && trendTo === to;
   const currentRange = from <= today && today <= to;
@@ -302,14 +311,15 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
   ]).option({ maxTimeMS: 15000 });
   const [daily, active, upcomingCount, recent, trendData, returned, topDishes] = await Promise.all([
     InvoiceModel.aggregate<Daily>(owner ? [
-      ...billBase(billRange, false), { $group: { _id: '$date', sales: { $sum: '$_sales' }, tips: { $sum: '$_tip' }, count: { $sum: 1 },
-        guests: { $sum: guestsPerBill },
-        dineIn: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$payload.order.kind', 'Dine-in'] }, 'Dine-in'] }, 1, 0] } },
-        roomFood: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Room guest food'] }, 1, 0] } },
-        parcel: { $sum: { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 1, 0] } },
+      ...billBase(billRange, false), findCancellation, { $group: { _id: '$date', sales: { $sum: '$_sales' },
+        salesForAverage: { $sum: activeValue('$_sales') }, tips: { $sum: '$_tip' }, count: { $sum: activeValue(1) },
+        guests: { $sum: activeValue(guestsPerBill) },
+        dineIn: { $sum: activeValue({ $cond: [{ $eq: [{ $ifNull: ['$payload.order.kind', 'Dine-in'] }, 'Dine-in'] }, 1, 0] }) },
+        roomFood: { $sum: activeValue({ $cond: [{ $eq: ['$payload.order.kind', 'Room guest food'] }, 1, 0] }) },
+        parcel: { $sum: activeValue({ $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 1, 0] }) },
       } },
-    ] : [{ $match: { date: today, 'payload.voided': { $ne: true } } },
-      { $group: { _id: '$date', count: { $sum: 1 }, guests: { $sum: guestsPerBill } } }]).option({ maxTimeMS: 15000 }),
+    ] : [{ $match: { date: today, 'payload.voided': { $ne: true } } }, findCancellation,
+      { $group: { _id: '$date', count: { $sum: activeValue(1) }, guests: { $sum: activeValue(guestsPerBill) } } }]).option({ maxTimeMS: 15000 }),
     activeQuery,
     OrderModel.countDocuments({ status: 'Upcoming' }).maxTimeMS(15000),
     recentQuery,
@@ -321,7 +331,8 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
     owner ? InvoiceModel.aggregate<{ name: string; quantity: number }>([
       { $match: { date: { $gte: from, $lte: to } } },
       { $set: { payload: { $ifNull: ['$correctedPayload', '$payload'] } } },
-      { $match: { 'payload.voided': { $ne: true } } }, { $unwind: '$payload.order.items' },
+      { $match: { 'payload.voided': { $ne: true } } }, findCancellation, { $match: { '_cancellation.0': { $exists: false } } },
+      { $unwind: '$payload.order.items' },
       { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' } } },
       { $sort: { quantity: -1, _id: 1 } }, { $limit: 5 }, { $project: { _id: 0, name: '$_id', quantity: 1 } },
     ]).option({ maxTimeMS: 15000 }) : Promise.resolve([]),
@@ -333,7 +344,7 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
     billsToday: daily.find(row => row._id === today)?.count ?? 0, billsIssued,
     guests: sum('guests') + (currentRange ? active[0]?.guests ?? 0 : 0),
     ...(owner ? { sales, returnedSales, netSales: sales - returnedSales, tips: sum('tips'),
-      averageBill: billsIssued ? Math.round(sales / billsIssued) : 0, dineIn: sum('dineIn'), parcel: sum('parcel'), roomFood: sum('roomFood') } : {}),
+      averageBill: billsIssued ? Math.round(sum('salesForAverage') / billsIssued) : 0, dineIn: sum('dineIn'), parcel: sum('parcel'), roomFood: sum('roomFood') } : {}),
     trend, topDishes, recent };
 }
 

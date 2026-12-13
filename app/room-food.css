@@ -69,20 +69,28 @@
 .rf-history-link { display: flex; width: 100%; justify-content: space-between; text-align: left; gap: 12px; margin-top: 10px; padding: 12px; background: var(--paper); border-radius: 8px; }
 .rf-sales-total { font-size: 2rem; font-weight: 650; margin-block: 22px; }
 .rf-sales-total small { display: block; font-size: .88rem; font-weight: 400; color: var(--muted); }
-.rf-meal-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; margin-top: 22px; }
-.rf-meal-editor-layout h3 { margin-bottom: 12px; }
-.rf-meal-editor-layout .search { width: 100%; margin-bottom: 10px; }
-.rf-menu-results { max-height: 400px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; margin-block: 12px; }
-.rf-menu-dish { display: flex; align-items: center; gap: 8px; padding: 13px 12px; width: 100%; text-align: left; min-height: 64px; }
+.dialog.large:has(.rf-meal-editor-layout) { width: min(1100px, calc(100% - 28px)); }
+.rf-meal-editor-layout { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 9fr); gap: 24px; margin-top: 22px; }
+.rf-editor-head { min-height: 40px; margin-bottom: 8px; }
+.rf-meal-filter { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; }
+.rf-menu-results, .rf-meal-lines { max-height: min(45vh, 450px); overflow-y: auto; }
+.rf-menu-results { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; }
+.rf-menu-dish { display: flex; align-items: center; gap: 10px; padding: 10px 12px; width: 100%; text-align: left; min-height: 58px; }
 .rf-menu-dish + .rf-menu-dish { border-top: 1px solid var(--line); }
-.rf-menu-dish > span { flex: 1; }
+.rf-menu-dish > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rf-menu-dish b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rf-menu-add { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 7px; background: var(--accent-soft); color: var(--accent-deep); }
 .rf-menu-dish small { display: block; color: var(--muted); margin-top: 3px; }
 .rf-menu-dish:hover:not(:disabled) { background: var(--accent-soft); }
 .rf-menu-dish:disabled { opacity: .55; }
-.rf-selected-dish { padding: 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+.rf-selected-dish { display: grid; gap: 8px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--paper); }
 .rf-selected-dish .section-head { margin: 0 0 8px; }
-.rf-custom-dish { padding: 12px; background: var(--paper); border-radius: 10px; margin-top: 10px; }
-.rf-meal-subtotal { display: flex; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
+.rf-line-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
+.rf-custom-dish { display: grid; gap: 8px; padding: 12px; background: var(--paper); border-radius: 10px; margin-bottom: 10px; }
+.rf-meal-actions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; position: sticky; bottom: -20px; background: white; padding: 12px 0; margin-top: 16px; border-top: 1px solid var(--line); z-index: 2; }
+.rf-meal-actions .dialog-actions { margin: 0; }
+.rf-meal-subtotal { display: flex; align-items: baseline; gap: 8px; }
+.rf-meal-subtotal b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
 .rf-payment-complete { display: flex; align-items: center; gap: 8px; color: #235d39; padding-block: 14px; font-weight: 650; }
 .rf-workspace :is(button, a).btn { min-height: 44px; }
 @media (min-width: 1800px) { .rf-account-layout { grid-template-columns: minmax(0, 1fr) 380px; } }
@@ -107,6 +115,7 @@
   .rf-stats strong { font-size: 1.4rem; }
   .rf-meal-editor-layout { grid-template-columns: minmax(0, 1fr); }
   .rf-menu-results { max-height: 245px; }
+  .rf-meal-lines { max-height: none; overflow: visible; }
   .rf-meal-heading { padding: 14px; flex-wrap: wrap; }
   .rf-meal-heading > .badge { margin-left: 52px; }
   .rf-meal-footer { align-items: flex-start; flex-direction: column; padding: 14px; }
@@ -117,5 +126,5 @@
   .rf-issued-banner { flex-wrap: wrap; }
   .rf-issued-banner > .btn { width: 100%; }
   .rf-history-link { flex-direction: column; }
-  .rf-meal-actions { position: sticky; bottom: -20px; background: white; padding: 12px 0; border-top: 1px solid var(--line); z-index: 2; }
+  .rf-meal-actions .dialog-actions { width: 100%; }
 }

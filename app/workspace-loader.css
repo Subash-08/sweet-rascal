@@ -1,11 +1,3 @@
-@font-face {
-  font-family: "Bricolage Grotesque";
-  src: url("@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-standard-normal.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 200 800;
-  font-display: swap;
-}
-
 .workspace-loader {
   position: fixed;
   inset: 0;
@@ -30,7 +22,7 @@
 }
 
 .workspace-loader-wordmark {
-  font-family: "Bricolage Grotesque", system-ui, sans-serif;
+  font-family: var(--font-loader-wordmark), system-ui, sans-serif;
   font-weight: 760;
   font-size: 200px;
   letter-spacing: -8px;

@@ -1,10 +1,11 @@
-import { type Bill, type Business, type Guest, type Line, type OrderEvent, type Payment, type PaymentReversal, type RoomFoodGroup, emptyVisit, initialData, serviceDay, sumPayments, totals, visitTotals } from './demo';
+import { type Bill, type Business, type Discount, type Guest, type Line, type OrderEvent, type Payment, type PaymentReversal, type RoomFoodGroup, discountAmount, emptyVisit, initialData, serviceDay, sumPayments, totals, visitTotals } from './demo';
 
 export type RoomMeal = RoomFoodGroup & { table: string; tableReleased?: boolean; changeReason?: string; status: 'Draft' | 'Order taken' | 'Food served' };
 export type RoomPayment = Payment & { id: string; at: string };
 export type RoomFoodAccount = {
   id: string; revision?: number; room: string; guestId: string; guest: string; phone: string; guests: number;
   roundToRupee?: boolean;
+  discount?: Discount;
   date: string; taxRate: number; business: Business; meals: RoomMeal[]; payments: RoomPayment[]; paymentReversals?: PaymentReversal[]; events: OrderEvent[]; bill?: Bill;
 };
 export type RoomFoodPreview = { version: 1; accounts: RoomFoodAccount[]; customers: Guest[] };
@@ -18,7 +19,6 @@ export function readRoomFoodPreview(scope: string): RoomFoodPreview | undefined 
   return data;
 }
 export const roomTime = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
-export const roomSession = () => { const hour = Number(roomTime().slice(0, 2)); return hour < 11 ? 'Breakfast' : hour < 17 ? 'Lunch' : 'Dinner'; };
 export const roomEvent = (actor: string, action: string, detail = ''): OrderEvent => ({ id: crypto.randomUUID(), at: new Date().toISOString(), actor, action, detail });
 export const roomItems = (account: RoomFoodAccount) => account.meals.filter(meal => meal.status !== 'Draft').flatMap(meal => meal.items);
 export function roomBillItemGroups(groups: RoomFoodGroup[]) {
@@ -33,10 +33,29 @@ export function roomBillItemGroups(groups: RoomFoodGroup[]) {
 }
 export const roomTotals = (account: RoomFoodAccount) => {
   const billed = account.bill;
-  const amounts = billed ? visitTotals(billed.order, billed.taxRate) : totals(roomItems(account), account.taxRate, undefined, account.roundToRupee);
+  const amounts = billed ? visitTotals(billed.order, billed.taxRate) : totals(roomItems(account), account.taxRate, account.discount, account.roundToRupee);
   const paid = billed ? sumPayments(billed.payments) - (billed.returnedAtCorrection ?? 0) : sumPayments(account.payments);
   return { ...amounts, paid, balance: amounts.total - paid };
 };
+export type RoomAdjustment = Pick<Discount, 'kind' | 'value' | 'reason'>;
+
+export function roomAdjustmentNeedsReview(account: RoomFoodAccount, subtotal = roomTotals(account).subtotal) {
+  return Boolean(account.discount && (account.discount.pending || account.discount.subtotal !== subtotal));
+}
+
+export function roomPriceAdjustment(account: RoomFoodAccount, input: RoomAdjustment | undefined, approver: string) {
+  if (!input) return {};
+  const { subtotal } = roomTotals(account);
+  const reason = input.reason.trim();
+  const saving = discountAmount(input, subtotal);
+  if (!reason || reason.length > 240 || !Number.isFinite(input.value) || input.value <= 0 || !Number.isSafeInteger(saving) ||
+    saving < 1 || saving > subtotal || input.kind === 'percent' && input.value > 100) {
+    return { error: 'Enter a reason and a discount greater than zero and no higher than the subtotal.' };
+  }
+  const discount: Discount = { ...input, reason, subtotal, pending: false, approver };
+  if (roomTotals({ ...account, discount }).balance < 0) return { error: 'Reverse excess recorded payments before applying this discount.' };
+  return { discount };
+}
 export function roomInvoice(account: RoomFoodAccount, id: string): Bill {
   const savedMeals = account.meals.filter(meal => meal.status !== 'Draft').slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const grouped = new Map<string, RoomFoodGroup>();
@@ -51,7 +70,7 @@ export function roomInvoice(account: RoomFoodAccount, id: string): Bill {
   return { id, date: serviceDay(), time: roomTime(), business: account.business, taxRate: account.taxRate,
     payments: account.payments.map(({ amount, method, date }) => ({ amount, method, date })),
     order: { ...emptyVisit('Staff'), id: account.id, date: account.date, time: groups[0]?.time ?? '', guestId: account.guestId,
-      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, roundToRupee: account.roundToRupee, status: 'Billed', guestType: 'Room guest' },
+      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, discount: account.discount, roundToRupee: account.roundToRupee, status: 'Billed', guestType: 'Room guest' },
     roomFood: { room: account.room, from: groups[0]?.date ?? account.date, to: groups.at(-1)?.date ?? account.date,
       groups: groups.map(({ id, date, time, session, items }) => ({ id, date, time, session, items })) } };
 }

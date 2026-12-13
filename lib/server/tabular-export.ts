@@ -28,7 +28,7 @@ function workbookRow(row: Cell[], number: number) {
   return `<row r="${number}">${cells.join('')}</row>`;
 }
 
-export async function xlsxResponse(filename: string, headers: string[], rows: AsyncIterable<Cell[]>, signal: AbortSignal) {
+export async function xlsxResponse(filename: string, headers: string[], rows: AsyncIterable<Cell[]>, signal: AbortSignal, sheetName = 'Records') {
   const sheet = [workbookRow(headers, 1)];
   for await (const row of rows) {
     if (signal.aborted) throw new ApiError(499, 'Download cancelled.');
@@ -41,7 +41,7 @@ export async function xlsxResponse(filename: string, headers: string[], rows: As
   const files = {
     '[Content_Types].xml': `<Types xmlns="${packages}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
     '_rels/.rels': `<Relationships xmlns="${packages}/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
-    'xl/workbook.xml': `<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets><sheet name="Records" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/workbook.xml': `<workbook xmlns="${spreadsheet}" xmlns:r="${office}"><sheets><sheet name="${xml(sheetName).replaceAll('"', '&quot;')}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
     'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${packages}/relationships"><Relationship Id="rId1" Type="${office}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
     'xl/worksheets/sheet1.xml': `<worksheet xmlns="${spreadsheet}"><sheetData>${sheet.join('')}</sheetData></worksheet>`,
   };

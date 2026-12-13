@@ -15,6 +15,12 @@ const playfair = localFont({
   variable: '--font-playfair',
   display: 'swap',
 });
+const bricolage = localFont({
+  src: '../node_modules/@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-standard-normal.woff2',
+  weight: '200 800',
+  variable: '--font-loader-wordmark',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: 'Sweet Rascal | Restaurant Billing',
@@ -28,5 +34,5 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="en-IN" className={geist.variable + ' ' + playfair.variable}><body>{children}</body></html>;
+  return <html lang="en-IN" className={geist.variable + ' ' + playfair.variable + ' ' + bricolage.variable}><body>{children}</body></html>;
 }
