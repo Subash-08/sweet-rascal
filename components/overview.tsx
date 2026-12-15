@@ -46,6 +46,7 @@ export function BillList({ bills, view, compact = false, refunds = [] }: { bills
     refundTotal(refunds, bill.id) > 0 ? refundTotal(refunds, bill.id) >= payable(bill.order, bill.taxRate) ? 'Refunded' : 'Part refunded' : 'Paid';
   const visible = bills.filter(bill => status === 'All statuses' || billStatus(bill) === status);
   return <DataTable rows={visible} pageSize={compact ? 4 : 8} search={compact ? undefined : bill => bill.id + ' ' + guestLabel(bill.order)}
+    openRow={bill => () => view(bill)}
     mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={shortDate(bill.date) + ' · ' + bill.time}
       status={<Status status={billStatus(bill)} />} amount={<b>{rupees(payable(bill.order, bill.taxRate))}</b>} action="View bill" onOpen={() => view(bill)} />}
     placeholder="Search bill or guest…" filters={compact ? undefined : <select aria-label="Bill status" value={status} onChange={e => setStatus(e.target.value)}>{['All statuses', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].map(value => <option key={value}>{value}</option>)}</select>}

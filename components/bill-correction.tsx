@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { type Bill, type Guest, type Line, type Method, type RoomFoodGroup, discountAmount, mealSessionAt, methods, payable, parseMoney, rupees, sessions, shortDate, sumPayments, visitTotals } from '../lib/demo';
-import { parseIndianPhone } from '../lib/indian-phone';
+import { parseContactPhone } from '../lib/phone';
 import { billVisitFields, customerBillDetailsDiffer, type BillVisitDetails } from '../lib/bill-visit-details';
 import { CustomerSearch } from './customer-search';
 import { Dialog, Field } from './ui';
@@ -64,7 +64,7 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
   const needsFullRefund = valid && target === 0 && previousTotal > 0;
   const canSettle = valid && !needsFullRefund && Number.isSafeInteger(target) && target <= 999_999_999;
   const differentCustomer = customer && customerBillDetailsDiffer(bill.order, customer);
-  const phoneInvalid = phone !== (bill.order.guestPhone ?? '') && parseIndianPhone(phone) === undefined;
+  const phoneInvalid = phone !== (bill.order.guestPhone ?? '') && parseContactPhone(phone) === undefined;
   function requestClose() {
     if (submitting.current) return;
     if (modified.current) setDiscarding(true);
@@ -100,11 +100,11 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
     if (guest === (customer?.name ?? '') || !guest.trim()) setGuest(next?.name || bill.order.guest || '');
     if (phone === (customer?.phone ?? '') || !phone.trim()) setPhone(next?.phone || bill.order.guestPhone || '');
   }
-  return <Dialog title="Correct bill" description={bill.id + ' · Owner access'} large close={requestClose}>
+  return <Dialog title="Correct bill" description={bill.id} large close={requestClose}>
     <form className={bill.roomFood ? 'room-bill-correction' : undefined} onChangeCapture={() => { modified.current = true; }} onSubmit={async event => {
       event.preventDefault();
       if (submitting.current || discarding) return;
-      if (phoneInvalid) { setError('Enter a valid Indian guest mobile number.'); return; }
+      if (phoneInvalid) { setError('Enter a valid guest phone number with the country code for international numbers.'); return; }
       if (!mealsValid) { setError('Assign every dish to a meal and check each meal date and time.'); return; }
       if (!canSettle || !reason.trim() || difference !== 0 && !confirmed || differentCustomer && !confirmedCustomer) {
         setError('Review the bill details and confirm any customer or payment changes.'); return;

@@ -33,9 +33,20 @@ export function roomBillItemGroups(groups: RoomFoodGroup[]) {
 }
 export const roomTotals = (account: RoomFoodAccount) => {
   const billed = account.bill;
-  const amounts = billed ? visitTotals(billed.order, billed.taxRate) : totals(roomItems(account), account.taxRate, account.discount, account.roundToRupee);
-  const paid = billed ? sumPayments(billed.payments) - (billed.returnedAtCorrection ?? 0) : sumPayments(account.payments);
-  return { ...amounts, paid, balance: amounts.total - paid };
+  if (billed) {
+    const amounts = visitTotals(billed.order, billed.taxRate);
+    const paid = sumPayments(billed.payments) - (billed.returnedAtCorrection ?? 0);
+    return { ...amounts, paid, balance: amounts.total - paid, roundToRupee: billed.order.roundToRupee };
+  }
+  const paid = sumPayments(account.payments);
+  const items = roomItems(account);
+  const exact = totals(items, account.taxRate, account.discount);
+  const rounded = Math.round(exact.total / 100) * 100;
+  // Avoid reopening a settled legacy balance or turning a valid payment into an overpayment.
+  const legacySettlement = account.roundToRupee !== true && paid > 0 && (paid === exact.total || (paid < exact.total && paid > rounded));
+  const roundToRupee = !legacySettlement;
+  const amounts = roundToRupee ? totals(items, account.taxRate, account.discount, true) : exact;
+  return { ...amounts, paid, balance: amounts.total - paid, roundToRupee };
 };
 export type RoomAdjustment = Pick<Discount, 'kind' | 'value' | 'reason'>;
 
@@ -70,7 +81,7 @@ export function roomInvoice(account: RoomFoodAccount, id: string): Bill {
   return { id, date: serviceDay(), time: roomTime(), business: account.business, taxRate: account.taxRate,
     payments: account.payments.map(({ amount, method, date }) => ({ amount, method, date })),
     order: { ...emptyVisit('Staff'), id: account.id, date: account.date, time: groups[0]?.time ?? '', guestId: account.guestId,
-      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, discount: account.discount, roundToRupee: account.roundToRupee, status: 'Billed', guestType: 'Room guest' },
+      kind: 'Room guest food', roomLabel: account.room, guest: account.guest, guestPhone: account.phone, covers: account.guests, session: '', items, taxRate: account.taxRate, discount: account.discount, roundToRupee: roomTotals(account).roundToRupee, status: 'Billed', guestType: 'Room guest' },
     roomFood: { room: account.room, from: groups[0]?.date ?? account.date, to: groups.at(-1)?.date ?? account.date,
       groups: groups.map(({ id, date, time, session, items }) => ({ id, date, time, session, items })) } };
 }

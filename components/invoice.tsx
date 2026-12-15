@@ -1,20 +1,13 @@
 'use client';
 
-import { useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Download, ExternalLink, MessageCircle, Pencil, Printer } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, Download, Printer } from 'lucide-react';
 import { methods, type Bill, type Payment, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals, visitTotals } from '../lib/demo';
-import { Dialog, Field, Title } from './ui';
+import { Field, Title } from './ui';
 import { HeartMark } from './heart-mark';
 import { BillCorrectionDialog, type BillCorrection } from './bill-correction';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/invoice.css';
-
-export type InvoiceShareEvent = {
-  billId: string;
-  channel: 'WhatsApp';
-  action: 'opened';
-  at: string;
-};
 
 export type BillPreviewProps = {
   refunds?: Refund[];
@@ -25,7 +18,6 @@ export type BillPreviewProps = {
   canVoid: boolean;
   refundPending?: boolean;
   onVoid: () => void;
-  onShare?: (event: InvoiceShareEvent) => void;
   onDeparture?: () => void;
   onCorrect?: (input: BillCorrection) => Promise<void>;
   linkedCustomer?: { id: string; name: string; phone: string };
@@ -258,56 +250,8 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
   );
 }
 
-function whatsappNumber(value: string) {
-  const trimmed = value.trim();
-  if (!/^(?:\+|00)?[\d\s().-]+$/.test(trimmed)) return '';
-  const digits = trimmed.replace(/\D/g, '');
-  if (trimmed.startsWith('+')) return /^[1-9]\d{7,14}$/.test(digits) ? digits : '';
-  if (trimmed.startsWith('00')) return whatsappNumber('+' + digits.slice(2));
-  if (/^0?[6-9]\d{9}$/.test(digits)) return '91' + digits.slice(-10);
-  return /^91[6-9]\d{9}$/.test(digits) ? digits : '';
-}
-
-function ShareInvoice({ bill, close, onShare, download, downloading }: Pick<BillPreviewProps, 'bill' | 'close' | 'onShare'> & { download: () => void; downloading: boolean }) {
-  const [phone, setPhone] = useState(bill.order.guestPhone ?? '');
-  const [opened, setOpened] = useState(false);
-  const fieldId = useId();
-  const number = whatsappNumber(phone);
-  const message = `Hello, here is your bill ${bill.id} from ${bill.business.name}. Thank you for your order!`;
-  const url = `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
-
-  return (
-    <Dialog title="Share bill on WhatsApp" close={close}>
-      <ol className="sr-invoice-share-steps">
-        <li>Download the bill PDF below.</li>
-        <li>Open WhatsApp below. Attach the saved PDF to the prefilled message and send it.</li>
-      </ol>
-      <button type="button" className="btn secondary sr-invoice-print-pdf" disabled={downloading} onClick={download}><Download size={16} /> {downloading ? 'Preparing PDF…' : 'Download PDF'}</button>
-      <p className="sr-invoice-share-note">Review the PDF before sharing. It includes the guest information and legacy fields shown in the preview.</p>
-      <div className="field">
-        <label htmlFor={fieldId}>Customer WhatsApp number</label>
-        <input id={fieldId} type="tel" autoComplete="tel" value={phone} placeholder="+91 98765 43210"
-          aria-invalid={Boolean(phone.trim() && !number)} aria-describedby={fieldId + '-hint'}
-          onChange={event => { setPhone(event.target.value); setOpened(false); }} />
-        <small id={fieldId + '-hint'}>{phone.trim() && !number ? 'Enter a valid Indian mobile number or include the country code with +.' : 'Indian mobile numbers can be entered without +91.'}</small>
-      </div>
-      <p className="sr-invoice-message">{message}</p>
-      <div className="dialog-actions">
-        {number
-          ? <a className="btn primary" href={url} target="_blank" rel="noopener noreferrer" onClick={() => {
-            setOpened(true);
-            onShare?.({ billId: bill.id, channel: 'WhatsApp', action: 'opened', at: new Date().toISOString() });
-          }}>Open WhatsApp <ExternalLink size={16} /></a>
-          : <button className="btn primary" type="button" disabled>Open WhatsApp <ExternalLink size={16} /></button>}
-      </div>
-      <p className="sr-invoice-share-note" role="status">{opened ? 'WhatsApp link opened. Attach the saved PDF in the chat, then send it.' : ''}</p>
-    </Dialog>
-  );
-}
-
-export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, refundPending, onVoid, onShare, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
+export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, refundPending, onVoid, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
   const [mono, setMono] = useState(false);
-  const [shareOpen, setShareOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const preview = useRef<HTMLDivElement>(null);
@@ -318,8 +262,9 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
   const billRefunds = refunds.filter(refund => refund.billId === bill.id);
   const returned = refundTotal(billRefunds, bill.id);
   const paid = (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments);
-  const number = whatsappNumber(bill.order.guestPhone ?? '');
-  const message = `Hello, here is your bill ${bill.id} from ${bill.business.name}. Thank you for your order!`;
+  const adjustable = !bill.voided && !billRefunds.some(refund => refund.cancelled);
+  const canRefund = canVoid && (refundPending || adjustable && returned < paid);
+  const canCorrect = Boolean(onCorrect && adjustable && !refundPending);
   if (original) return <BillPreview bill={original} table={table} close={() => setOriginal(undefined)} backLabel="Back to current bill" canVoid={false} onVoid={() => {}} />;
   async function download(output: 'download' | 'print-both' | 'print-front' = 'download') {
     if (downloadLock.current) return;
@@ -344,18 +289,16 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
             <button className="btn" type="button" aria-pressed={!mono} onClick={() => setMono(false)}>Colour</button>
             <button className="btn" type="button" aria-pressed={mono} onClick={() => setMono(true)}>Black &amp; white</button>
           </div>
-          {!bill.voided && (number ? <div className="sr-whatsapp-actions">
-            <a className="btn secondary" href={`https://wa.me/${number}?text=${encodeURIComponent(message)}`} target="_blank" rel="noopener noreferrer"
-              onClick={() => onShare?.({ billId: bill.id, channel: 'WhatsApp', action: 'opened', at: new Date().toISOString() })}><MessageCircle size={16} /> WhatsApp</a>
-            <button className="icon-button" type="button" aria-label="Change WhatsApp number" onClick={() => setShareOpen(true)}><Pencil size={16} /></button>
-          </div> : <button className="btn secondary" type="button" onClick={() => setShareOpen(true)}><MessageCircle size={16} /> WhatsApp</button>)}
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download()}><Download size={16} /> {downloading ? 'Preparing PDF…' : 'Download PDF'}</button>
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download('print-both')}><Printer size={16} /> Print A4</button>
           <button className="btn primary" type="button" disabled={downloading} onClick={() => void download('print-front')}><Printer size={16} /> Print front only</button>
         </>} />
       </div>
+      {(canRefund || canCorrect) && <div className="sr-invoice-controls sr-invoice-admin" role="group" aria-label="Bill actions">
+        {canRefund && <button className="btn secondary" type="button" onClick={onVoid}>{refundPending ? 'Check or retry refund' : 'Record refund'}</button>}
+        {canCorrect && <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>}
+      </div>}
       {downloadError && <p className="sr-invoice-controls error" role="alert">{downloadError}</p>}
-      {number && !bill.voided && <p className="sr-invoice-controls hint sr-invoice-share-hint">WhatsApp opens the chat for +{number}. Download the PDF and attach it in the chat.</p>}
       {onDeparture && <div className="sr-invoice-controls panel bill-departure">
         <div><strong>{bill.order.kind === 'Parcel' ? 'Confirm pickup when collected' : 'Free the table when guests leave'}</strong><p>{bill.order.kind === 'Parcel' ? 'You can do this later from the Billing Desk.' : 'The table stays occupied until you confirm departure.'}</p></div>
         <button type="button" className="btn secondary" onClick={onDeparture}>{bill.order.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure'}</button>
@@ -369,11 +312,6 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
           <span>{refund.reason}{refund.cancelled ? ' · Bill cancelled' : ''}</span>
         </li>)}</ul>
       </section>}
-      {canVoid && (refundPending || !bill.voided && !billRefunds.some(refund => refund.cancelled) && returned < paid) &&
-        <div className="sr-invoice-controls sr-invoice-admin"><button className="btn secondary" type="button" onClick={onVoid}>{refundPending ? 'Check or retry refund' : 'Record refund'}</button></div>}
-      {onCorrect && !refundPending && !bill.voided && !billRefunds.some(refund => refund.cancelled) && <div className="sr-invoice-controls sr-invoice-admin">
-        <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>
-      </div>}
       {!!bill.correctionVersion && <section className="panel sr-invoice-controls bill-adjustments">
         <h2>Correction history</h2><p>Current version {bill.correctionVersion}. Original invoice retained.</p>
         <button className="btn secondary" onClick={async () => {
@@ -389,7 +327,6 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
       {correcting && onCorrect && <BillCorrectionDialog bill={bill} linkedCustomer={linkedCustomer} returned={returned} close={() => setCorrecting(false)} save={async input => {
         await onCorrect(input); setCorrecting(false); setHistory(undefined);
       }} />}
-      {shareOpen && !bill.voided && <ShareInvoice bill={bill} close={() => setShareOpen(false)} onShare={onShare} download={() => void download()} downloading={downloading} />}
     </div>
   );
 }

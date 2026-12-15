@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Smartphone } from 'lucide-react';
 import { Field } from './ui';
+import { displayPhone, type PhoneReview } from '../lib/phone';
 
 type ActiveLabel = { group: string; lastSync?: string };
 type Status = { configured: boolean; access?: 'owner' | 'staff' | null; connected?: boolean; account?: string; appAuth?: boolean;
@@ -17,8 +18,20 @@ export async function contactRequest(action: string, data: object = {}) {
 }
 
 type Label = { resourceName: string; name: string; memberCount: number };
-type LabelRow = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string };
-type LabelPreview = { name: string; rows: LabelRow[]; ticket: string };
+type LabelRow = { resource: string; name: string; phone: string; issue?: string; phones?: PhoneReview[] };
+type LabelPreview = { name: string; ready: number; linked: number; rows: LabelRow[]; ticket: string };
+const reviewHeaders = ['Contact name', 'Original phone number', 'Country', 'Country calling code', 'Number type', 'Standard international format', 'Local format', 'Validation status', 'Duplicate status', 'Remarks'];
+
+function savePhoneReview(rows: string[][]) {
+  const escape = (value: string) => '"' + (/^\s*[=+\-@]|^[\t\r]/.test(value) ? "'" : '') + value.replaceAll('"', '""') + '"';
+  const csv = [reviewHeaders, ...rows].map(row => row.map(escape).join(',')).join('\r\n');
+  const href = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = 'Sweet-Rascal-Google-Phone-Review.csv';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
 
 function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActive?: ActiveLabel; initialDailyScheduled?: boolean }) {
   const [labels, setLabels] = useState<Label[]>();
@@ -30,10 +43,10 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const ready = preview?.rows.filter(row => row.status === 'ready').length ?? 0;
-  const linked = preview?.rows.filter(row => row.status === 'linked').length ?? 0;
+  const ready = preview?.ready ?? 0;
+  const linked = preview?.linked ?? 0;
 
-  async function run(action: 'labels' | 'label-preview' | 'label-import' | 'label-pull') {
+  async function run(action: 'labels' | 'label-preview' | 'label-import' | 'label-pull' | 'phone-report') {
     setBusy(true);
     setStatus('');
     setError('');
@@ -46,6 +59,10 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
         setActive(result.active);
         setDailyScheduled(result.dailyScheduled === true);
         setGroup(result.active?.group ?? (result.labels.length === 1 ? result.labels[0].resourceName : ''));
+      } else if (action === 'phone-report') {
+        const result = await contactRequest('label-preview', { group, report: true });
+        setPreview(result);
+        savePhoneReview(result.phoneReport);
       } else if (action === 'label-preview') {
         setPreview(undefined);
         setPreview(await contactRequest(action, { group }));
@@ -91,15 +108,18 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
     </>}
     {preview && <section className="section-spacing">
       <h4>{preview.name} import preview</h4>
-      <p>{ready} ready · {linked} linked · {preview.rows.length - ready - linked} need review</p>
-      <details open={preview.rows.length <= 25}><summary>Review contacts</summary><ul>
-        {preview.rows.map(row => <li key={row.resource}><strong>{row.name}</strong>{row.phone && ' · +91 ' + row.phone}
-          {' · '}{row.issue ?? (row.status === 'ready' ? 'Ready' : 'Already linked')}</li>)}
-      </ul></details>
+      <p>{ready} ready · {linked} linked · {preview.rows.length} need review</p>
+      {preview.rows.length > 0 && <details open={preview.rows.length <= 25}><summary>Contacts that need review</summary><ul>
+        {preview.rows.map(row => <li key={row.resource}><strong>{row.name}</strong>{row.phone && ' · ' + displayPhone(row.phone)}
+          {' · '}{row.issue}
+          {row.phones?.filter(phone => phone.status !== 'Valid').map((phone, index) =>
+            <div className="hint" key={index}>{phone.original || 'No number'} · {phone.status}{phone.remarks && ' · ' + phone.remarks}</div>)}</li>)}
+      </ul></details>}
       {active && active.group !== group && <p className="hint">Importing switches the active label. Previous CRM records are kept.</p>}
       <button type="button" className="btn primary" disabled={busy || (!ready && !linked)} onClick={() => void run('label-import')}>
         {ready ? `Import ${ready} ${ready === 1 ? 'contact' : 'contacts'}` : 'Use this label'}
       </button>
+      <button type="button" className="btn secondary" disabled={busy} onClick={() => void run('phone-report')}>Download phone review CSV</button>
     </section>}
     {busy && <p className="hint" role="status">Checking Google Contacts…</p>}
     {status && <p role="status">{status}</p>}

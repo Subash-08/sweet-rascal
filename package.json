@@ -17,6 +17,7 @@
     "fflate": "^0.8.3",
     "html-to-image": "^1.11.13",
     "jspdf": "^4.2.1",
+    "libphonenumber-js": "^1.13.18",
     "lucide-react": "^0.468.0",
     "mongoose": "^9.12.3",
     "next": "^16.4.6",

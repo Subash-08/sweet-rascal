@@ -45,6 +45,7 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
     <div className="chips view-tabs desk-tabs">{[['Waiting for bill', ready.length], ['Open orders', live.length], ['Issued bills', issued.length]].map(([name, count]) => <button key={name} className={tab === name ? 'active' : ''} aria-pressed={tab === name} onClick={() => setTab(String(name))}>{name}<span aria-hidden="true">{count}</span></button>)}</div>
     {tab === 'Issued bills' && viewHistory && <div className="section-head"><p className="hint">Recent bills and guests still at their tables.</p><button className="text-button" onClick={viewHistory}>Search bill history <ArrowRight size={16} aria-hidden="true" /></button></div>}
     <DataTable rows={rows} search={visit => [visit.id, guestLabel(visit), tableName(data, visit.table), visit.kind ?? 'Dine-in', settled(visit)?.id ?? ''].join(' ')}
+      openRow={visit => () => { const bill = settled(visit); if (bill) view(bill); else open(visit); }}
       rowState={visit => {
         const bill = settled(visit);
         return !bill ? 'pending' : bill.voided || cancelledBills.has(bill.id) ? 'closed' : 'complete';

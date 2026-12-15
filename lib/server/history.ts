@@ -8,6 +8,7 @@ import { InvoiceModel, OrderModel, RefundModel } from './models';
 import { occupiesTable, serviceDay, type Bill, type Visit } from '../demo';
 import { dailyHeadline, dayOffset } from '../history';
 import type { DailyReportResponse, HistoryResource, HistoryResponse, HistoryRow, HistorySort, OverviewResponse } from '../history';
+import { canManageBilling } from '../staff-access';
 
 const pageSize = 20;
 const resources = ['bills', 'sales', 'refunds', 'activity', 'payments'] as const;
@@ -29,16 +30,17 @@ const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, g
 
 function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
   const today = serviceDay();
+  const manageBilling = canManageBilling(user.role, user.access);
   const value = {
-    resource: params.get('resource') || 'bills', from: params.get('from') || (user.role === 'Staff' ? today : today.slice(0, 8) + '01'),
+    resource: params.get('resource') || 'bills', from: params.get('from') || (manageBilling ? today.slice(0, 8) + '01' : today),
     to: params.get('to') || today, q: (params.get('q') || '').trim(), service: params.get('service') || 'all',
     method: params.get('method') || 'all', status: params.get('status') || 'all', sort: params.get('sort') || 'newest', customer: params.get('customer') || '',
   };
   if (!resources.includes(value.resource as HistoryResource) || !sorts.includes(value.sort as HistorySort)) throw new ApiError(400, 'Choose a valid report and sort order.');
-  if (user.role !== 'Owner' && value.resource !== 'bills') throw new ApiError(403, 'Owner access is required for reports.');
+  if (user.role !== 'Owner' && value.resource !== 'bills' && !(user.access === 'billing' && value.resource === 'payments')) throw new ApiError(403, 'This account cannot open that report.');
   if (!validDay(value.from) || !validDay(value.to) || value.from > value.to) throw new ApiError(400, 'Choose a valid start date on or before the end date.');
   if (Date.parse(value.to) - Date.parse(value.from) > 365 * 86_400_000) throw new ApiError(400, 'Choose up to 366 days at a time.');
-  if (user.role === 'Staff' && (value.from !== today || value.to !== today)) throw new ApiError(403, 'Staff bill history is limited to today. Ask the owner for older bills.');
+  if (!manageBilling && (value.from !== today || value.to !== today)) throw new ApiError(403, 'This account can only view today’s bill and payment history.');
   if (value.q.length > 80 || !['all', 'Dine-in', 'Parcel', 'Room guest food'].includes(value.service) || !['all', 'Cash', 'UPI', 'Card'].includes(value.method) ||
     !['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].includes(value.status)) throw new ApiError(400, 'Check the search and filters.');
   if (value.resource === 'activity') { value.method = 'all'; if (!['newest', 'oldest'].includes(value.sort)) throw new ApiError(400, 'Sort activity by time.'); }
@@ -280,7 +282,7 @@ export async function dailyReport(day: string, user: WorkspaceUser): Promise<Dai
 
 export async function recentCustomerBills(customer: string, user: WorkspaceUser) {
   const value = filters(new URLSearchParams({ customer }), user);
-  if (user.role === 'Owner') value.from = '';
+  if (canManageBilling(user.role, user.access)) value.from = '';
   return InvoiceModel.aggregate<HistoryRow>(pipelineFor(value, true)).option({ maxTimeMS: 5000 });
 }
 
@@ -289,12 +291,13 @@ export async function invoiceDetail(id: string, user: WorkspaceUser) {
   const record = await InvoiceModel.findById(id).lean();
   if (!record) throw new ApiError(404, 'Bill not found.');
   const order = await OrderModel.findById(record.orderId).select('payload').lean();
-  if (user.role !== 'Owner' && record.date !== serviceDay() && (!order || !occupiesTable(order.payload as Visit) && !(order.payload as Visit).roomTables?.length)) throw new ApiError(403, 'Only the owner can open historical bills.');
+  const manageBilling = canManageBilling(user.role, user.access);
+  if (!manageBilling && record.date !== serviceDay() && (!order || !occupiesTable(order.payload as Visit) && !(order.payload as Visit).roomTables?.length)) throw new ApiError(403, 'Billing access is required to open historical bills.');
   const refunds = await RefundModel.find({ billId: id }).select('payload').sort({ createdAt: 1 }).lean();
   const corrections = record.corrections ?? [];
   return { bill: visibleBill((record.correctedPayload ?? record.payload) as Bill, user.role),
     originalBill: visibleBill(record.payload as Bill, user.role),
-    corrections: user.role === 'Owner' ? corrections : corrections.map(({ id, at, actor, reason }) => ({ id, at, actor, reason })),
+    corrections: manageBilling ? corrections : corrections.map(({ id, at, actor, reason }) => ({ id, at, actor, reason })),
     order: order?.payload as Visit | undefined, refunds: refunds.map(row => row.payload) };
 }
 export async function orderDetail(id: string, user: WorkspaceUser) {
@@ -302,9 +305,9 @@ export async function orderDetail(id: string, user: WorkspaceUser) {
   const row = await OrderModel.findById(id).select('payload').lean();
   if (!row) throw new ApiError(404, 'Order not found.');
   const order = row.payload as Visit;
-  if (user.role !== 'Owner' && !['Draft', 'Open', 'Upcoming'].includes(order.status) && !occupiesTable(order) && !order.roomTables?.length && order.date !== serviceDay()) {
+  if (!canManageBilling(user.role, user.access) && !['Draft', 'Open', 'Upcoming'].includes(order.status) && !occupiesTable(order) && !order.roomTables?.length && order.date !== serviceDay()) {
     const bill = await InvoiceModel.exists({ orderId: id, date: serviceDay() });
-    if (!bill) throw new ApiError(403, 'Only the owner can open historical orders.');
+    if (!bill) throw new ApiError(403, 'Billing access is required to open historical orders.');
   }
   return { order, billId: (await InvoiceModel.findOne({ orderId: id }).select('_id').lean())?._id };
 }

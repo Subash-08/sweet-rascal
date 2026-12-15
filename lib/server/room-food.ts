@@ -7,13 +7,14 @@ import { type RoomFoodAccount, roomAdjustmentNeedsReview, roomEvent, roomInvoice
 import { ApiError, type WorkspaceUser } from './auth';
 import { AuditModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RoomCommandModel } from './models';
 import { business, catalog, day, line, transaction } from './operations';
-import { parseIndianPhone } from '../indian-phone';
+import { parseContactPhone } from '../phone';
+import { canManageBilling } from '../staff-access';
 
 const key = z.string().max(100);
 const reason = z.string().trim().min(1).max(240);
 const details = z.object({
   room: z.string().trim().min(1).max(50), guest: z.string().trim().min(1).max(120),
-  guestId: key, phone: z.string().trim().refine(phone => parseIndianPhone(phone) !== undefined, 'Enter a valid Indian mobile number or leave it empty.'),
+  guestId: key, phone: z.string().trim().refine(phone => parseContactPhone(phone) !== undefined, 'Enter a valid phone number or leave it empty.'),
   guests: z.number().int().min(1).max(99),
 });
 const meal = z.object({
@@ -42,13 +43,13 @@ const clean = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 function fail(message: string): never { throw new ApiError(409, message); }
 function canRead(row: { status?: string | null; occupied?: boolean | null; room?: unknown }, user: WorkspaceUser) {
   const account = row.room as RoomFoodAccount;
-  return user.role === 'Owner' || row.status === 'Open' || row.occupied || account.bill?.date === serviceDay();
+  return canManageBilling(user.role, user.access) || row.status === 'Open' || row.occupied || account.bill?.date === serviceDay();
 }
 
 export async function readRoomFood(user: WorkspaceUser, id?: string) {
   const query = { room: { $exists: true }, status: { $ne: 'Cancelled' } };
   const active = [{ status: 'Open' }, { occupied: true }];
-  const billed = { status: 'Billed', ...(user.role === 'Staff' ? { 'room.bill.date': serviceDay() } : {}) };
+  const billed = { status: 'Billed', ...(!canManageBilling(user.role, user.access) ? { 'room.bill.date': serviceDay() } : {}) };
   const fields = 'room status occupied revision';
   const accountsByState = id
     ? [await OrderModel.find({ ...query, _id: id, $or: [...active, billed] }).select(fields).limit(1).lean()]
@@ -111,7 +112,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       })) fail('This guest already has an open food bill for that room.');
       if (action.type === 'details' && account.meals.length && !action.reason) fail('Enter a reason for the change.');
       if (account.payments.length && action.details.guestId !== account.guestId) fail('The linked customer cannot change after a payment.');
-      Object.assign(account, action.details, { phone: parseIndianPhone(action.details.phone) ?? '' });
+      Object.assign(account, action.details, { phone: parseContactPhone(action.details.phone) ?? '' });
       label = action.type === 'open' ? 'Room food bill opened' : 'Room food guest details updated';
       detail = action.type === 'details' ? action.reason ?? '' : account.room;
     } else if (action.type === 'meal') {
@@ -148,7 +149,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
         target.tableReleased = true; label = 'Room meal table released';
       }
     } else if (action.type === 'adjustment') {
-      if (user.role !== 'Owner') throw new ApiError(403, 'Only the Owner can change the price adjustment.');
+      if (!canManageBilling(user.role, user.access)) throw new ApiError(403, 'Billing access is required to change the price adjustment.');
       const adjustment = roomPriceAdjustment(account, action.discount, user.name);
       if (adjustment.error) fail(adjustment.error);
       account.discount = adjustment.discount;
@@ -156,13 +157,15 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       detail = adjustment.discount?.reason ?? saved?.discount?.reason ?? '';
     } else if (action.type === 'payment') {
       if (action.method === 'Card') throw new ApiError(400, 'Choose Cash or UPI.');
-      if (roomAdjustmentNeedsReview(account)) fail('Ask the Owner to review the price adjustment before recording payment.');
-      if (action.amount > roomTotals(account).balance) fail('Enter an amount up to the remaining balance.');
+      if (roomAdjustmentNeedsReview(account)) fail('Review the price adjustment before recording payment.');
+      const amounts = roomTotals(account);
+      if (action.amount > amounts.balance) fail('Enter an amount up to the remaining balance.');
       if (account.payments.length >= 100) fail('This food bill has reached its payment entry limit.');
+      account.roundToRupee = amounts.roundToRupee;
       account.payments.push({ id: request.requestId, amount: action.amount, method: action.method, date: serviceDay(), at: now });
       label = 'Room food payment recorded'; detail = action.method + ' · ₹' + (action.amount / 100).toFixed(2);
     } else if (action.type === 'reverse-payment') {
-      if (user.role !== 'Owner') throw new ApiError(403, 'Only the Owner can reverse payments.');
+      if (!canManageBilling(user.role, user.access)) throw new ApiError(403, 'Billing access is required to reverse payments.');
       const payment = account.payments[action.index];
       if (!payment) fail('Payment not found. Refresh this bill.');
       account.payments.splice(action.index, 1);
@@ -173,8 +176,9 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       removed = true; label = 'Room food bill cancelled'; detail = action.reason;
     } else if (action.type === 'issue') {
       const amounts = roomTotals(account);
-      if (roomAdjustmentNeedsReview(account, amounts.subtotal)) fail('Ask the Owner to review the price adjustment before issuing.');
-      if (!roomItems(account).length || amounts.balance !== 0 || account.meals.some(item => item.status === 'Draft')) fail('Save at least one meal, remove any drafts and settle the balance before issuing.');
+      if (roomAdjustmentNeedsReview(account, amounts.subtotal)) fail('Review the price adjustment before issuing.');
+      if (account.meals.some(item => item.status === 'Draft')) fail('Review the draft meals before issuing. Save ordered meals or remove unused drafts.');
+      if (!roomItems(account).length || amounts.balance !== 0) fail('Save at least one meal and settle the balance before issuing.');
       if (!action.confirmedServed && account.meals.some(item => item.status !== 'Food served')) fail('Confirm that the meals were served.');
       const settings = await business(session);
       if (process.env.MONGODB_DB?.trim() !== 'sweet_rascal_demo' && account.taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(settings.gstin)) {
@@ -213,7 +217,7 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       ? { ...previousOrder, revision, updatedAt: now, roomTables: held, events: [...(previousOrder.events ?? []), entry] }
       : { ...emptyVisit(user.role), id: account.id, kind: 'Room guest food', roomLabel: account.room, roomTables: held,
         date: account.date, time: account.meals[0]?.time ?? '', guest: account.guest, guestPhone: account.phone, guestId: account.guestId,
-        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, discount: account.discount, roundToRupee: account.roundToRupee,
+        covers: account.guests, items: roomItems(account), taxRate: account.taxRate, discount: account.discount, roundToRupee: totals.roundToRupee,
         payments: account.payments, paymentReversals: account.paymentReversals, events: account.events,
         status, revision, updatedAt: now };
     await OrderModel.updateOne({ _id: account.id }, { $set: { room: clean(account), payload: clean(order), status, roomTables: held,

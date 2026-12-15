@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'rea
 import { ArrowLeft, ArrowRight, Banknote, Check, ClipboardList, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
 import { hasPendingPayment } from '../lib/payment-retry';
 import { GstReviewField } from './gst-review';
-import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
+import { type Database, type Discount, type Line, type Method, type Payment, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
 import { Dialog, Empty, Field, SearchInput, Title } from './ui';
@@ -61,6 +61,7 @@ export function OrderEditor({
   const [dishEditor, setDishEditor] = useState<Line | 'special'>();
   const [confirmLeft, setConfirmLeft] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [openingCheckout, setOpeningCheckout] = useState(false);
   const [dishNotice, setDishNotice] = useState<{ text: string }>();
   useEffect(() => {
     if (!dishNotice) return;
@@ -200,7 +201,7 @@ export function OrderEditor({
       setError(problem);
       return;
     }
-    saveLock.current = true; setSaving(true);
+    saveLock.current = true; setSaving(true); setOpeningCheckout(action === 'checkout');
     try {
     const now = new Date();
     const at = now.toISOString();
@@ -239,7 +240,7 @@ export function OrderEditor({
     const persist = visit.status === 'Upcoming' || !onProgress ? save : onProgress;
     setError(await persist(visit, action) ?? '');
     } catch (error) { setError(error instanceof Error ? error.message : 'Could not save order.'); }
-    finally { saveLock.current = false; setSaving(false); }
+    finally { saveLock.current = false; setSaving(false); setOpeningCheckout(false); }
   }
 
   function changeQuantity(line: Line, delta: number) {
@@ -308,13 +309,14 @@ export function OrderEditor({
           </div>
           {dishes.length ? <div className="ow-menu-grid">{dishes.map(dish => {
             const line = order.items.find(item => item.id === dish.id);
-            return <button key={dish.id} disabled={!dish.available || line?.quantity === 99} className="dish-card ow-dish"
+            return <button key={dish.id} disabled={!dish.available || line?.quantity === 99} className="dish-card ow-dish" data-in-order={line ? '' : undefined}
+              aria-label={dish.name + (line ? `, ${line.quantity} in order` : '')}
               onClick={() => {
                 if (line) { changeQuantity(line, 1); return; }
                 patch({ items: [...order.items, { id: dish.id, name: dish.name, price: dish.price, quantity: 1 }] });
                 setDishNotice({ text: dish.name + ' added · 1 in order' });
               }}>
-              <strong>{dish.name}</strong>
+              <div className="ow-dish-title"><strong>{dish.name}</strong>{line && <span className="ow-dish-count" aria-hidden="true">{line.quantity}x</span>}</div>
               {dish.description && <small>{dish.description}</small>}
               <span className="dish-bottom"><b>{rupees(line?.price ?? dish.price, true)}</b>
                 {dish.available ? <span className="ow-add"><Plus size={17} aria-hidden="true" /></span> : <span className="ow-sold-out">Sold out</span>}
@@ -355,7 +357,7 @@ export function OrderEditor({
           <Field label={parcel ? 'Pickup date' : 'Visit date'}><input type="date" value={order.date} onChange={event => patch({ date: event.target.value })} /></Field>
           {parcel ? <Field label="Pickup time"><input type="time" value={order.pickupTime ?? order.time} onChange={event => changeVisitTime('pickupTime', event.target.value)} /></Field> :
             <>
-              <Field label="Appointment time"><input type="time" value={order.time} onChange={event => changeVisitTime('time', event.target.value)} /></Field>
+              {preorder && <Field label="Appointment time"><input type="time" value={order.time} onChange={event => changeVisitTime('time', event.target.value)} /></Field>}
               <Field label="Seated at"><input type="time" value={order.seatedAt} onChange={event => changeVisitTime('seatedAt', event.target.value)} /></Field>
             </>}
           <Field label="Meal session"><select value={order.session} onChange={event => patch({ session: event.target.value })}>
@@ -428,9 +430,10 @@ export function OrderEditor({
             {outstandingDishes && <button className="btn secondary" onClick={() => submit('served')}>{parcel ? 'Mark packed' : 'Mark food served'}</button>}
           </>}
           <button className="btn primary" onClick={() => submit(onProgress && !order.readyForBilling && !atBillingDesk ? 'ready' : 'checkout')}>
-            {onProgress && !order.readyForBilling && !atBillingDesk ? 'Send to billing desk' : 'Checkout'} <ArrowRight size={16} />
+            {openingCheckout ? 'Opening checkout…' : onProgress && !order.readyForBilling && !atBillingDesk ? 'Send to billing desk' : 'Checkout'} <ArrowRight size={16} />
           </button>
         </div>
+        {openingCheckout && <span className="sr-only" role="status">Opening checkout…</span>}
         {order.status === 'Open' && order.id && !order.guestLeftAt && due > 0 && <details className="ow-departure-exception">
           <summary>Unpaid departure</summary>
           <p className="hint">Use when a customer leaves with money still due. The amount stays outstanding for follow-up.</p>
@@ -532,10 +535,10 @@ export function DiscountEditor({ discount, close, save }: {
   </Dialog>;
 }
 
-export function Checkout({ order, taxRate, role, close, complete, onPayment, connected, onDiscountChange, onLineChange }: {
+export function Checkout({ order, taxRate, manageBilling, close, complete, onPayment, connected, onDiscountChange, onLineChange }: {
   order: Visit;
   taxRate: number;
-  role: Role;
+  manageBilling: boolean;
   close: () => void;
   complete: (payments: Payment[], gstReviewReason?: string | null) => SaveResult;
   connected?: boolean;
@@ -557,6 +560,7 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
   const issueLock = useRef(false);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const [issuing, setIssuing] = useState(false);
   async function persist(action: () => SaveResult): Promise<boolean> {
     if (pending.current) return false;
     pending.current = true; setSaving(true);
@@ -598,7 +602,9 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
   async function issue() {
     if (!canIssue || issueLock.current) return;
     issueLock.current = true;
+    setIssuing(true);
     const success = await persist(() => complete(payments, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason));
+    setIssuing(false);
     if (!success) {
       issueLock.current = false;
       return;
@@ -614,9 +620,9 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
         <ul>{order.items.map(line => <li key={line.id}><span>{line.quantity} × {line.name}<small className="checkout-unit">{rupees(line.price, true)} each</small></span><div className="checkout-line-actions"><b>{rupees(line.quantity * line.price, true)}</b><button className="text-button" aria-label={'Edit price for ' + line.name} onClick={() => setPriceLine(line)}><Pencil size={14} aria-hidden="true" /> Edit price</button></div></li>)}</ul>
       </details>
       <div className="checkout-discount">
-        {role === 'Owner' && <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>}
-        {order.discount && <p className="hint">{discountBlocked ? 'The Owner needs to review this discount before payment.' : 'Discount applied' + (order.discount.approver ? ' · Applied by ' + order.discount.approver : '')}</p>}
-        {role === 'Owner' && order.discount && <button type="button" className="text-button" disabled={recovery || saving} onClick={async () => {
+        {manageBilling && <button className="text-button" onClick={() => setDiscountEditor(true)}><SlidersHorizontal size={16} aria-hidden="true" /> {discountBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>}
+        {order.discount && <p className="hint">{discountBlocked ? 'An account with billing access must review this discount before payment.' : 'Discount applied' + (order.discount.approver ? ' · Applied by ' + order.discount.approver : '')}</p>}
+        {manageBilling && order.discount && <button type="button" className="text-button" disabled={recovery || saving} onClick={async () => {
           if (await persist(() => onDiscountChange())) setAmount('');
         }}>Remove adjustment</button>}
       </div>
@@ -627,7 +633,7 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
         <h3>Recorded payments</h3>
         {payments.map((payment, index) => <div className="payment-row" key={index}>
           <Check size={16} aria-hidden="true" /><span>{payment.method}</span><b>{rupees(payment.amount, true)}</b>
-          {role === 'Owner' && !recovery && <button className="icon-button" aria-label={`Reverse ${payment.method} payment of ${rupees(payment.amount, true)}`}
+          {manageBilling && !recovery && <button className="icon-button" aria-label={`Reverse ${payment.method} payment of ${rupees(payment.amount, true)}`}
             onClick={() => { setReverseReason(''); setRemoveIndex(index); }}><Trash2 size={15} /></button>}
         </div>)}
       </section>}
@@ -645,10 +651,10 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
               }}><Icon size={19} />{name}</button>;
           })}
         </div>
-        <Field label="Payment amount (₹)"><input inputMode="decimal" placeholder={(remaining / 100).toFixed(2)} value={amount} onChange={event => { setAmount(event.target.value); setError(''); }} /></Field>
+        <Field label="Payment amount (₹)"><input inputMode="decimal" placeholder="Enter amount" value={amount} onChange={event => { setAmount(event.target.value); setError(''); }} /></Field>
         <div className="ow-payment-actions">
-          <button type="button" className="btn secondary" onClick={() => setAmount((remaining / 100).toFixed(2))}>Use remaining balance</button>
-          <button className="btn primary" disabled={discountBlocked || overpayment && !cashChange}>{cashChange ? 'Record balance after change' : amount.trim() ? 'Record payment' : 'Record full balance'}</button>
+          <button type="button" className="btn secondary" onClick={() => setAmount((remaining / 100).toFixed(2))}>Fill balance</button>
+          <button className="btn primary" disabled={discountBlocked || overpayment && !cashChange}>{cashChange ? 'Record after change' : amount.trim() ? 'Record payment' : 'Record full payment'}</button>
         </div>
         {overpayment && <p className="hint" role="status">{cashChange
           ? 'Give ' + rupees(enteredAmount - remaining, true) + ' back in change. Only the balance due will be recorded.'
@@ -662,15 +668,16 @@ export function Checkout({ order, taxRate, role, close, complete, onPayment, con
       </section>
       <div className="dialog-actions ow-checkout-actions">
         <button className="btn secondary" onClick={close}>Back to order</button>
-        <button className="btn primary" disabled={!canIssue} onClick={issue}>{issued ? 'Bill issued' : 'Issue bill'} <ArrowRight size={16} /></button>
+        <button className="btn primary" disabled={!canIssue || saving} onClick={issue}>{issuing ? 'Issuing bill…' : issued ? 'Bill issued' : 'Issue bill'} <ArrowRight size={16} /></button>
       </div>
     </div>
+    {issuing && <p className="sr-only" role="status">Issuing bill…</p>}
     {priceLine && <DishEditor line={priceLine} priceOnly close={() => setPriceLine(undefined)} save={async line => {
       const problem = await onLineChange(line);
       if (problem) return problem;
       setPriceLine(undefined); setAmount(''); setError('');
     }} />}
-    {discountEditor && role === 'Owner' && <DiscountEditor discount={order.discount}
+    {discountEditor && manageBilling && <DiscountEditor discount={order.discount}
       close={() => setDiscountEditor(false)} save={async input => {
         const problem = await onDiscountChange(input);
         if (problem) return problem;

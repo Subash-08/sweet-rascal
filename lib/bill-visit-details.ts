@@ -1,5 +1,5 @@
 import { type Visit } from './demo';
-import { indianPhoneDigits } from './indian-phone';
+import { parseContactPhone } from './phone';
 
 export const billVisitFields = [
   ['host', 'Name of host'],
@@ -17,6 +17,6 @@ export type BillVisitDetails = Partial<Pick<Visit,
 export function customerBillDetailsDiffer(order: Visit, customer: { name: string; phone: string }) {
   return Boolean(
     (order.guest?.trim() && order.guest.trim().toLowerCase() !== customer.name.trim().toLowerCase()) ||
-    (order.guestPhone?.trim() && indianPhoneDigits(order.guestPhone) !== indianPhoneDigits(customer.phone))
+    (order.guestPhone?.trim() && (parseContactPhone(order.guestPhone) ?? order.guestPhone) !== (parseContactPhone(customer.phone) ?? customer.phone))
   );
 }

@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { ApiError, applicationOrigin, checkOrigin, checkPassword, currentUser, hashPassword, requireUser, sessionCookie, sessionLifetime, tokenHash } from '../../../../lib/server/auth';
 import { connectDatabase, databaseConfigured } from '../../../../lib/server/database';
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
 import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
-import { indianPhoneDigits, phoneCharacters } from '../../../../lib/indian-phone';
+import { parseContactPhone, phoneCharacters } from '../../../../lib/phone';
 import { contactFullName, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
-import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
+import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog, transaction } from '../../../../lib/server/operations';
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
 import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
 import { cookieName as googleAccessCookie, stateCookie as googleFlowCookie } from '../../../../lib/google-contacts-server';
+import { accessPresets, accountAccess, canManageAccount } from '../../../../lib/staff-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,10 +26,12 @@ function customerSearch(query: string) {
   const byPhone = phoneCharacters.test(query) && /\d/.test(query);
   const sortKey: 'phone' | 'nameKey' = byPhone ? 'phone' : 'nameKey';
   const digits = query.replace(/\D/g, '');
-  const phonePrefix = query.startsWith('+') ? (digits.startsWith('91') ? digits.slice(2) : '')
-    : digits.length < 14 && digits.startsWith('0091') ? digits.slice(4) : indianPhoneDigits(query);
+  const international = query.startsWith('+') || digits.startsWith('00');
+  const callingDigits = query.startsWith('+') ? digits : international ? digits.slice(2) : digits;
+  const phonePrefix = international ? (callingDigits.startsWith('91') ? callingDigits.slice(2) : '+' + callingDigits)
+    : parseContactPhone(query) ?? digits;
   const filter = query ? byPhone
-    ? { phone: { $regex: phonePrefix ? '^' + phonePrefix : '(?!)' } }
+    ? { phone: { $regex: phonePrefix ? '^' + escapeRegex(phonePrefix) : '(?!)' } }
     : { nameKey: { $regex: '^' + escapeRegex(query.toLocaleLowerCase('en-IN')) } } : {};
   return { sortKey, filter };
 }
@@ -49,7 +52,7 @@ async function body(request: NextRequest) {
 }
 function customerDto(value: Record<string, unknown>, owner: boolean, compact = false) {
   return {
-    id: value._id, name: value.name, middleName: value.middleName, surname: value.surname, phone: value.phone, assigned: value.assigned, sync: value.sync, revision: value.revision,
+    id: value._id, name: value.name, middleName: value.middleName, surname: value.surname, phone: value.phone, phoneOriginal: compact ? undefined : value.phoneOriginal, assigned: value.assigned, sync: value.sync, revision: value.revision,
     notes: owner && !compact ? value.notes : '', contactNote: compact ? '' : value.contactNote,
     companions: compact ? [] : value.companions, syncIssue: value.syncIssue, syncConfirmedAt: value.syncConfirmedAt,
   };
@@ -123,8 +126,9 @@ export async function GET(request: NextRequest, context: Context) {
       return json({ business: businessDto(settings!) });
     }
     if (action === 'users') {
-      const users = await UserModel.find().select('_id name email role active').sort({ name: 1 }).limit(100).lean();
-      return json({ users: users.map(value => ({ id: value._id, name: value.name, email: value.email, role: value.role, active: value.active })) });
+      const users = await UserModel.find().select('_id name email role access roleName active').sort({ name: 1 }).limit(100).lean();
+      return json({ users: users.map(value => ({ id: value._id, name: value.name, email: value.email, active: value.active,
+        ...accountAccess(value.role, value.access, value.roleName) })) });
     }
     if (action === 'audit') {
       const events = await AuditModel.find().sort({ at: -1, _id: -1 }).limit(50).lean();
@@ -220,10 +224,13 @@ export async function POST(request: NextRequest, context: Context) {
       }
       return response;
     }
-    const user = await requireUser(action === 'business' || action === 'users' || action === 'link-billed-customer');
+    const user = await requireUser(action === 'business' || action === 'users');
     const input = await body(request);
     if (action === 'link-billed-customer') return json(await linkBilledCustomer(input, user));
-    if (action === 'catalog') return json(await saveCatalog(input, user));
+    if (action === 'catalog') {
+      if (user.access === 'billing') throw new ApiError(403, 'This account cannot change food prices or dining tables.');
+      return json(await saveCatalog(input, user));
+    }
     if (action === 'room-food') return json(await changeRoomFood(input, user));
     if (action === 'checkout-payment') return json(await changeCheckoutPayment(input, user));
     if (action === 'orders') return json(await orderCommand(input, user));
@@ -235,38 +242,74 @@ export async function POST(request: NextRequest, context: Context) {
       return json({ name: input.name.trim() });
     }
     if (action === 'users') {
-      if (input.id) {
-        if (typeof input.id !== 'string' || typeof input.active !== 'boolean' || input.id === user.id) throw new ApiError(400, 'Choose another staff account to change access.');
-        const updated = await UserModel.updateOne({ _id: input.id }, { $set: { active: input.active } });
-        if (!updated.matchedCount) throw new ApiError(404, 'Staff account not found.');
-        if (!input.active) await SessionModel.deleteMany({ userId: input.id });
-      } else {
-        const email = accountEmailInput.safeParse(input.email);
-        if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120 || !email.success ||
-          typeof input.password !== 'string' || input.password.length < 12 || input.password.length > 256) throw new ApiError(400, 'Enter a name, email and password of at least 12 characters.');
-        await UserModel.create({ _id: randomUUID(), name: input.name.trim(), email: email.data, passwordHash: await hashPassword(input.password), role: 'Staff', active: true });
+      const profile = z.object({ access: z.enum(accessPresets), roleName: z.string().trim().min(1).max(40) });
+      const change = input.id !== undefined ? z.object({ id: z.string().min(1).max(100),
+        active: z.boolean().optional(), profile: profile.optional() }).parse(input) : undefined;
+      if (change && (change.id === user.id || (change.active === undefined) === (change.profile === undefined))) {
+        throw new ApiError(400, 'Choose another account and one access change.');
       }
+      const create = change ? undefined : z.object({ email: accountEmailInput, name: z.string().trim().min(1).max(120),
+        password: z.string().min(12).max(256), profile: profile.optional() }).parse(input);
+      const proposed = change?.profile ?? create?.profile;
+      if (proposed?.roleName.toLocaleLowerCase('en-IN') === 'owner') throw new ApiError(400, 'Use another role name. Owner is reserved for the primary account.');
+      if (proposed?.access === 'full' && !user.primaryOwner) throw new ApiError(403, 'Only the primary owner can grant full access.');
+      const passwordHash = create ? await hashPassword(create.password) : undefined;
+      await transaction(async session => {
+        const fresh = await UserModel.findOne({ _id: user.id, active: true }).session(session).lean();
+        const actor = fresh && accountAccess(fresh.role, fresh.access, fresh.roleName);
+        if (!actor || actor.access !== 'full' || proposed?.access === 'full' && !actor.primaryOwner) throw new ApiError(403, 'Your account cannot make this access change.');
+        if (change) {
+          const target = await UserModel.findById(change.id).session(session).lean();
+          if (!target) throw new ApiError(404, 'Staff account not found.');
+          const current = accountAccess(target.role, target.access, target.roleName);
+          if (!canManageAccount(actor, current)) throw new ApiError(403, 'This account is managed by the primary owner.');
+          const fields = change.profile ?? { active: change.active };
+          if (change.profile ? current.access === change.profile.access && current.roleName === change.profile.roleName : target.active === change.active) return;
+          await UserModel.updateOne({ _id: target._id }, { $set: fields }, { session, runValidators: true });
+          await SessionModel.deleteMany({ userId: target._id }).session(session);
+          await AuditModel.create([{ actor: user.name, action: 'Staff access changed', entityId: target._id,
+            detail: change.profile ? `${target.name} · ${current.roleName} (${current.access}) → ${change.profile.roleName} (${change.profile.access})`
+              : target.name + (change.active ? ' · enabled' : ' · disabled') }], { session });
+        } else if (create) {
+          const id = randomUUID();
+          await UserModel.create([{ _id: id, name: create.name, email: create.email, passwordHash, role: 'Staff', active: true, ...create.profile }], { session });
+          await AuditModel.create([{ actor: user.name, action: 'Staff account created', entityId: id,
+            detail: create.name + ' · ' + (create.profile?.roleName ?? 'Staff') }], { session });
+        }
+      }, 'staff-access');
       return json({ ok: true });
     }
     if (action === 'customers') {
       const value = customerInput.parse(input);
-      const previous = await CustomerModel.findById(value.id).lean();
-      if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
-      if (value.phone && !value.shared && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone })) throw new ApiError(409, 'That phone is already saved. Confirm that the number is shared.');
-      const sync: 'Sync pending' | 'No phone' = googleContactsForGuest(value).length ? 'Sync pending' : 'No phone';
-      const surname = value.surname ?? previous?.surname;
-      const middleName = value.middleName ?? previous?.middleName;
-      const fields = { name: value.name, middleName, surname, nameKey: contactFullName({ name: value.name, middleName, surname }).toLocaleLowerCase('en-IN'), phone: value.phone,
-        contactNote: value.contactNote, companions: value.companions, notes: user.role === 'Owner' ? value.notes : previous?.notes || '',
-        assigned: previous?.assigned || user.role, changedBy: user.id, sync };
-      let saved;
-      if (previous) {
-        saved = await CustomerModel.findOneAndUpdate({ _id: value.id, revision: value.revision }, {
-          $set: fields, $inc: { revision: 1 }, $unset: { syncConfirmedAt: 1, syncIssue: 1 },
-        }, { returnDocument: 'after', runValidators: true }).lean();
-        if (!saved) throw new ApiError(409, 'Someone updated this customer. Refresh and try again.');
-      } else saved = (await CustomerModel.create({ _id: value.id, ...fields })).toObject();
-      return json({ customer: customerDto(saved!, user.role === 'Owner') });
+      const saved = await transaction(async session => {
+        const previous = await CustomerModel.findById(value.id).session(session).lean();
+        if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
+        if (!value.phone && (!previous || previous.phone)) throw new ApiError(400, 'Enter the customer’s phone number.');
+        if (value.phone && value.phone !== previous?.phone && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone }).session(session)) {
+          throw new ApiError(409, 'This phone number already belongs to a customer. Search for that customer by number.');
+        }
+        const sync: 'Sync pending' | 'No phone' = googleContactsForGuest(value).length ? 'Sync pending' : 'No phone';
+        const surname = value.surname ?? previous?.surname;
+        const middleName = value.middleName ?? previous?.middleName;
+        const original = (phone: string, raw?: string | null) => raw && parseContactPhone(raw) === phone ? raw : phone;
+        const fields = { name: value.name, middleName, surname, nameKey: contactFullName({ name: value.name, middleName, surname }).toLocaleLowerCase('en-IN'), phone: value.phone,
+          phoneOriginal: original(value.phone, previous?.phone === value.phone && previous.phoneOriginal ? previous.phoneOriginal : value.phoneOriginal ?? input.phone),
+          contactNote: value.contactNote, companions: value.companions.map(person => {
+            const prior = previous?.companions.find(item => item.id === person.id && item.phone === person.phone);
+            return { ...person, phoneOriginal: original(person.phone, prior?.phoneOriginal ?? person.phoneOriginal) };
+          }), notes: user.role === 'Owner' ? value.notes : previous?.notes || '',
+          assigned: previous?.assigned || user.role, changedBy: user.id, sync };
+        if (previous) {
+          const updated = await CustomerModel.findOneAndUpdate({ _id: value.id, revision: value.revision }, {
+            $set: fields, $inc: { revision: 1 }, $unset: { syncConfirmedAt: 1, syncIssue: 1 },
+          }, { session, returnDocument: 'after', runValidators: true }).lean();
+          if (!updated) throw new ApiError(409, 'Someone updated this customer. Refresh and try again.');
+          return updated;
+        }
+        const [created] = await CustomerModel.create([{ _id: value.id, ...fields }], { session });
+        return created.toObject();
+      }, 'customer-writes');
+      return json({ customer: customerDto(saved, user.role === 'Owner') });
     }
     if (action === 'business') {
       const value = businessInput.parse(input);

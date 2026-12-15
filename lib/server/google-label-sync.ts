@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { activeContactLabel, ContactError, googleContactClient, googleContactScope, marker, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
 import { companionGoogleMode, contactFullName, contactNoteMaxLength, type Guest } from '../demo';
-import { parseIndianPhone } from '../indian-phone';
+import { reviewPhone, storagePhone, type PhoneReview } from '../phone';
 import { CustomerModel, IntegrationModel } from './models';
 
 const limit = 2000;
@@ -10,15 +10,15 @@ const resourcePattern = /^people\/[\w-]+$/;
 const groupPattern = /^contactGroups\/[\w-]+$/;
 type Group = { resourceName: string; name: string; groupType: string; memberCount: number; memberResourceNames?: string[] };
 type Link = { scope: string; group: string; resource: string; fingerprint: string };
-type ContactFields = { name: string; middleName: string; surname: string; phone: string; contactNote: string; extra: { name: string; phone: string }[] };
+type ContactFields = { name: string; middleName: string; surname: string; phone: string; phoneOriginal?: string; contactNote: string; extra: { name: string; phone: string; phoneOriginal?: string }[] };
 type PreviewTicket = { exp: number; scope: string; group: string; digest: string };
-type Review = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string };
+type Review = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string; phones?: PhoneReview[] };
 
 const fingerprint = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 export const legacyContactFingerprint = (link: Link) => !link.fingerprint.startsWith('v2:');
 
 function contactFingerprint({ name, middleName, surname, phone, contactNote, extra }: ContactFields, legacy = false) {
-  const fields = [name, surname, phone, contactNote, [...extra].sort((a, b) => a.phone.localeCompare(b.phone))];
+  const fields = [name, surname, phone, contactNote, extra.map(({ name, phone }) => ({ name, phone })).sort((a, b) => a.phone.localeCompare(b.phone))];
   return legacy ? fingerprint(fields) : 'v2:' + fingerprint([...fields, middleName]);
 }
 
@@ -28,7 +28,11 @@ function customerFingerprint(customer: Pick<Guest, 'name' | 'middleName' | 'surn
       .map(({ name, phone }) => ({ name, phone })) }, legacy);
 }
 
-function readPerson(person: GooglePerson): ContactFields | string {
+const reviewPersonPhones = (person?: GooglePerson) => person?.phoneNumbers?.length
+  ? person.phoneNumbers.map(number => reviewPhone(number.value || number.canonicalForm || '', false, number.canonicalForm))
+  : [reviewPhone('')];
+
+function readPerson(person: GooglePerson, checks = reviewPersonPhones(person)): ContactFields | string {
   const name = person.names?.[0]?.givenName?.trim() ?? '';
   const middleName = person.names?.[0]?.middleName?.trim() ?? '';
   const surname = person.names?.[0]?.familyName?.trim() ?? '';
@@ -37,13 +41,14 @@ function readPerson(person: GooglePerson): ContactFields | string {
   if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 3,000 characters.';
   const numbers = person.phoneNumbers ?? [];
   const primary = numbers.findIndex(number => number.metadata?.primary);
-  const phones = numbers.map(number => parseIndianPhone(number.canonicalForm ?? number.value));
-  if (!numbers.length || phones.some(phone => !phone)) return 'Review missing, invalid, or unsupported phone numbers.';
+  const phones = checks.map(storagePhone);
+  const issue = checks.find(check => check.status !== 'Valid');
+  if (issue) return issue.remarks;
   if (new Set(phones).size !== phones.length) return 'This contact repeats the same phone number.';
   if (numbers.length > 11) return 'This contact has more than 10 additional phone numbers.';
   const main = primary < 0 ? 0 : primary;
-  const extra = numbers.flatMap((number, index) => index === main ? [] : [{ name: (number.type?.trim() || 'Phone').slice(0, 120), phone: phones[index]! }]);
-  return { name, middleName, surname, phone: phones[main]!, contactNote, extra };
+  const extra = numbers.flatMap((number, index) => index === main ? [] : [{ name: (number.type?.trim() || 'Phone').slice(0, 120), phone: phones[index]!, phoneOriginal: number.value }]);
+  return { name, middleName, surname, phone: phones[main]!, phoneOriginal: numbers[main].value, contactNote, extra };
 }
 
 const linkFor = (config: Config, group: string, resource: string, data: ContactFields, legacy = false): Link =>
@@ -115,13 +120,14 @@ async function reviewLabel(config: Config, group: string) {
   const candidates = resources.map(resource => {
     const person = people.get(resource);
     const markerId = person?.clientData?.find(item => item.key === marker)?.value;
-    const data = person ? readPerson(person) : 'Google could not load this contact. Try again.';
-    return { resource, markerId, data, name: typeof data === 'string' ? person?.names?.[0]?.displayName ?? 'Google contact' : contactFullName(data) };
+    const checks = reviewPersonPhones(person);
+    const data = person ? readPerson(person, checks) : 'Google could not load this contact. Try again.';
+    return { resource, markerId, data, checks, name: typeof data === 'string' ? person?.names?.[0]?.displayName ?? 'Google contact' : contactFullName(data) };
   });
   const phoneCounts = new Map<string, number>();
   const allPhones = new Set<string>();
-  for (const person of people.values()) {
-    const phones = new Set((person.phoneNumbers ?? []).map(number => parseIndianPhone(number.canonicalForm ?? number.value)).filter(Boolean) as string[]);
+  for (const { checks } of candidates) {
+    const phones = new Set(checks.map(storagePhone).filter((phone): phone is string => Boolean(phone)));
     for (const phone of phones) {
       allPhones.add(phone);
       phoneCounts.set(phone, (phoneCounts.get(phone) ?? 0) + 1);
@@ -142,10 +148,10 @@ async function reviewLabel(config: Config, group: string) {
     byPhone.get(phone)!.add(row._id);
   }
   const entries = candidates.map(candidate => {
-    const { resource, name, markerId, data } = candidate;
+    const { resource, name, markerId, data, checks } = candidate;
     const linked = byGoogle.get(resource);
     const existing = linked ?? (markerId ? byId.get(markerId) : undefined);
-    const failure = (issue: string) => ({ resource, name, phone: typeof data === 'string' ? '' : data.phone, status: 'review' as const, issue });
+    const failure = (issue: string) => ({ resource, name, phone: typeof data === 'string' ? '' : data.phone, status: 'review' as const, issue, phones: checks });
     let row: Review;
     if (markerId?.startsWith('companion-')) row = failure('Already managed as an additional contact in Sweet Rascal.');
     else if (typeof data === 'string') row = failure(data);
@@ -159,13 +165,26 @@ async function reviewLabel(config: Config, group: string) {
         row = failure('An existing CRM customer has different contact details. Review before linking.');
       } else row = { resource, name, phone: data.phone, status: existing?.googleLink?.group === group ? 'linked' : 'ready' };
     }
-    return { row, data, existing };
+    return { row, data, existing, checks };
   });
-  return { label, entries, customers };
+  function phoneReport() {
+    return entries.flatMap(({ row, existing, checks }) => {
+      const keys = checks.map(storagePhone);
+      return checks.map((check, index) => {
+        const key = keys[index];
+        const duplicate = key && (keys.filter(phone => phone === key).length > 1 || (phoneCounts.get(key) ?? 0) > 1 ||
+          [...(byPhone.get(key) ?? [])].some(id => id !== existing?._id));
+        return [row.name, check.original, check.country, check.callingCode, check.type, check.international, check.local, check.status,
+          !key ? 'Not checked' : duplicate ? 'Duplicate' : 'No duplicate found',
+          [...new Set([check.remarks, row.issue, 'Operator not verified'].filter(Boolean))].join(' · ')];
+      });
+    });
+  }
+  return { label, entries, customers, phoneReport };
 }
 
 export async function labelAction(config: Config, action: 'preview' | 'import' | 'pull', payload: unknown, actor: string) {
-  const value = payload as { group?: unknown; ticket?: unknown } | null;
+  const value = payload as { group?: unknown; ticket?: unknown; report?: unknown } | null;
   const active = await labelConnection(config);
   const group = action === 'pull' ? active?.group : value?.group;
   if (typeof group !== 'string' || !groupPattern.test(group)) throw new ContactError(400, 'Choose a Google Contacts label first.');
@@ -174,7 +193,12 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
   const { entries, label, customers } = reviewed;
   const ready = entries.filter(entry => entry.row.status === 'ready');
   const digest = fingerprint(ready.map(({ row, data, existing }) => [row.resource, data, existing?._id, existing?.revision]));
-  if (action === 'preview') return { name: label.name, rows: entries.map(entry => entry.row), ticket: sign(config, { scope, group, digest, exp: Date.now() + 600_000 }) };
+  if (action === 'preview') return {
+    name: label.name, ready: ready.length, linked: entries.filter(entry => entry.row.status === 'linked').length,
+    rows: entries.filter(entry => entry.row.status === 'review').map(entry => entry.row),
+    ...(value?.report === true ? { phoneReport: reviewed.phoneReport() } : {}),
+    ticket: sign(config, { scope, group, digest, exp: Date.now() + 600_000 }),
+  };
   let changed = 0;
   const issues: Review[] = [];
   const now = new Date().toISOString();

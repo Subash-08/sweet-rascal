@@ -5,6 +5,7 @@ import { connectDatabase, databaseConfigured } from './server/database';
 import { IntegrationModel, LockModel } from './server/models';
 import { contactNoteMaxLength } from './demo';
 import { isLocalOrigin } from './server/auth';
+import { displayPhone, internationalPhone, parseContactPhone, reviewPhone, storagePhone } from './phone';
 
 export const contactScope = 'https://www.googleapis.com/auth/contacts';
 export const cookieName = 'sr_contact_access';
@@ -159,16 +160,14 @@ const phoneMarker = 'sweet_rascal_managed_phones';
 const fields = 'metadata,names,phoneNumbers,clientData';
 
 export function normalPhone(value: string) {
-  const raw = value.replace(/\D/g, '');
-  if (value.trim().startsWith('+') && !/^91\d{10}$/.test(raw)) return '';
-  const digits = raw.replace(/^0091(?=\d{10}$)/, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
-  return /^\d{10}$/.test(digits) ? digits : '';
+  return parseContactPhone(value) ?? '';
 }
+const googlePhoneKey = (phone: { value: string; canonicalForm?: string }) => storagePhone(reviewPhone(phone.value, false, phone.canonicalForm)) ?? '';
 export function contactInput(raw: unknown): Contact {
   const value = raw as Partial<Contact> | null;
   if (!value || typeof value.id !== 'string' || !/^(guest|companion)-[a-f\d-]{36}$/i.test(value.id) ||
       typeof value.name !== 'string' || !value.name.trim() || value.name.trim().length > 120 ||
-      typeof value.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(value.phone) || !normalPhone(value.phone) ||
+      typeof value.phone !== 'string' || !normalPhone(value.phone) ||
       typeof value.note !== 'string') throw new ContactError(400, 'Enter a name and valid mobile number.');
   if (value.surname !== undefined && (typeof value.surname !== 'string' || value.surname.trim().length > 120)) {
     throw new ContactError(400, 'Surname must be 120 characters or fewer.');
@@ -180,7 +179,7 @@ export function contactInput(raw: unknown): Contact {
   const additionalPhones = value.additionalPhones ?? [];
   if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
     !item || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 120 ||
-    typeof item.phone !== 'string' || !/^[+\d ().-]{10,24}$/.test(item.phone) || !normalPhone(item.phone))) {
+    typeof item.phone !== 'string' || !normalPhone(item.phone))) {
     throw new ContactError(400, 'Enter a name and valid mobile number for each additional contact.');
   }
   const phone = normalPhone(value.phone);
@@ -262,7 +261,7 @@ export async function syncContact(c: Config, input: Contact, options?: {
         match = person;
       }
       for (const phone of person.phoneNumbers ?? []) {
-        const number = normalPhone(phone.canonicalForm ?? phone.value);
+        const number = googlePhoneKey(phone);
         if (requestedPhones.has(number) && !duplicates.has(person.resourceName)) {
           const name = person.names?.[0]?.displayName || person.names?.[0]?.givenName || 'an existing contact';
           duplicates.set(person.resourceName, { number, name: name.slice(0, 120) });
@@ -281,21 +280,23 @@ export async function syncContact(c: Config, input: Contact, options?: {
   if (conflict) {
     const label = conflict.number === input.phone ? 'Main number' :
       input.additionalPhones.find(person => person.phone === conflict.number)?.name || 'Additional number';
-    throw new ContactError(409, label + ' (+91 ' + conflict.number + ') already exists in Google Contacts under ' +
+    throw new ContactError(409, label + ' (' + displayPhone(conflict.number) + ') already exists in Google Contacts under ' +
       conflict.name + '. Open that Google contact and review the shared number, then retry.');
   }
   const managedMarker = { key: phoneMarker, value: [...requestedPhones].join(',') };
   const preservedPhones = match?.phoneNumbers ?? [];
+  const originalByNumber = new Map(preservedPhones.map(phone => [googlePhoneKey(phone), phone.value]));
   const previousManaged = new Set(match?.clientData?.find(item => item.key === phoneMarker)?.value.split(',') ??
-    preservedPhones.slice(0, 1).map(phone => normalPhone(phone.canonicalForm ?? phone.value)));
+    preservedPhones.slice(0, 1).map(googlePhoneKey));
   const extraPhones = preservedPhones.filter(phone => {
-    const number = normalPhone(phone.canonicalForm ?? phone.value);
-    return !requestedPhones.has(number) && !previousManaged.has(number);
+    const number = googlePhoneKey(phone);
+    return !number || !requestedPhones.has(number) && !previousManaged.has(number);
   }).map(({ value, type }) => ({ value, type }));
   const { familyName, middleName, honorificPrefix, honorificSuffix } = match?.names?.[0] ?? {};
   const managed = { names: [{ givenName: input.name, familyName: input.surname ?? familyName, middleName: input.middleName ?? middleName, honorificPrefix, honorificSuffix }],
-    phoneNumbers: [{ value: '+91' + input.phone, type: 'mobile' },
-      ...input.additionalPhones.map(item => ({ value: '+91' + item.phone, type: item.name })), ...extraPhones],
+    phoneNumbers: [{ value: originalByNumber.get(input.phone) ?? internationalPhone(input.phone),
+      type: reviewPhone(input.phone, true).type === 'Mobile' ? 'mobile' : 'other' },
+      ...input.additionalPhones.map(item => ({ value: originalByNumber.get(item.phone) ?? internationalPhone(item.phone), type: item.name })), ...extraPhones],
     biographies: input.note ? [{ value: input.note, contentType: 'TEXT_PLAIN' }] : [] };
   if (match) {
     if (!/^people\/[a-z\d_-]+$/i.test(match.resourceName) || !match.metadata?.sources?.length) throw new ContactError(409, 'The linked Google contact needs review.');

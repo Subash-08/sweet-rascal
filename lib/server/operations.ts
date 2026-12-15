@@ -8,9 +8,10 @@ import { ApiError, type WorkspaceUser } from './auth';
 import { connectDatabase } from './database';
 import { AuditModel, BusinessModel, CatalogModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, RoomCommandModel, UserModel, ensureReadIndexes } from './models';
 import { discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sessions, sumPayments, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
-import { parseIndianPhone } from '../indian-phone';
+import { parseContactPhone } from '../phone';
 import { customerBillDetailsDiffer } from '../bill-visit-details';
 import { roomBillItemGroups } from '../room-food-preview';
+import { canManageBilling } from '../staff-access';
 
 const text = z.string().max(2000);
 const key = z.string().max(100);
@@ -51,16 +52,18 @@ const event = (user: WorkspaceUser, action: string, detail?: string) => ({ id: r
 // BSON Mixed fields can otherwise turn JavaScript undefined into null, which
 // breaks subsequent validated edits of optional visit fields.
 const snapshot = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
-const owner = (user: WorkspaceUser) => { if (user.role !== 'Owner') throw new ApiError(403, 'Owner access is required.'); };
+const requireBilling = (user: WorkspaceUser) => {
+  if (!canManageBilling(user.role, user.access)) throw new ApiError(403, 'Billing, manager or owner access is required.');
+};
 const conflict = () => new ApiError(409, 'This record changed on another device. Reopen it before saving. Your changes have not been applied.');
 
 /** A short shared write serializes table claims, numbering and refunds across devices. */
-export async function transaction<T>(work: (session: ClientSession) => Promise<T>) {
+export async function transaction<T>(work: (session: ClientSession) => Promise<T>, counter = 'operations') {
   const database = await connectDatabase();
-  await CounterModel.updateOne({ _id: 'operations' }, { $setOnInsert: { value: 0 } }, { upsert: true });
+  await CounterModel.updateOne({ _id: counter }, { $setOnInsert: { value: 0 } }, { upsert: true });
   let result: T;
   await database.connection.transaction(async session => {
-    await CounterModel.updateOne({ _id: 'operations' }, { $inc: { value: 1 } }, { session });
+    await CounterModel.updateOne({ _id: counter }, { $inc: { value: 1 } }, { session });
     result = await work(session);
   });
   return result!;
@@ -88,7 +91,7 @@ export async function changeCheckoutPayment(input: unknown, user: WorkspaceUser)
       z.object({ type: z.literal('reverse-payment'), index: z.number().int().nonnegative(), reason: text.trim().min(1).max(240) }),
     ]),
   }).parse(input);
-  if (request.data.type === 'reverse-payment') owner(user);
+  if (request.data.type === 'reverse-payment') requireBilling(user);
   return transaction(async session => {
     const stored = await OrderModel.findById(request.id).session(session).lean();
     const order = stored?.payload as Visit | undefined;
@@ -97,7 +100,7 @@ export async function changeCheckoutPayment(input: unknown, user: WorkspaceUser)
     const receipt = await RoomCommandModel.findById(request.requestId).session(session).lean();
     if (receipt) {
       if (receipt.signature !== signature || receipt.orderId !== request.id) throw conflict();
-      if (order.status === 'Billed' && user.role === 'Staff' && order.date !== serviceDay()) throw new ApiError(403, 'Ask the Owner to review this payment.');
+      if (order.status === 'Billed' && !canManageBilling(user.role, user.access) && order.date !== serviceDay()) throw new ApiError(403, 'Billing access is required to review this payment.');
       return { order };
     }
     if (order.status !== 'Open' || request.revision !== stored.revision) throw conflict();
@@ -136,7 +139,7 @@ export async function loadOperations(user: WorkspaceUser, syncVersion?: string) 
   await ensureReadIndexes();
   const [menu, orders, recent, staff] = await Promise.all([
     catalog(), OrderModel.find({ $or: [{ status: { $in: ['Draft', 'Open', 'Upcoming'] } }, { occupied: true }] }).select('payload').sort({ updatedAt: -1 }).lean(),
-    InvoiceModel.find(user.role === 'Staff' ? { date: serviceDay() } : {}).select('payload correctedPayload').sort({ date: -1, _id: -1 }).limit(8).lean(),
+    InvoiceModel.find(canManageBilling(user.role, user.access) ? {} : { date: serviceDay() }).select('payload correctedPayload').sort({ date: -1, _id: -1 }).limit(8).lean(),
     UserModel.find({ active: true }).select('_id name role active').sort({ name: 1 }).lean(),
   ]);
   const occupiedIds = orders.filter(row => (row.payload as Visit).status === 'Billed').map(row => (row.payload as Visit).id);
@@ -197,8 +200,8 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
   value.taxRate = previous?.taxRate ?? settings.taxRate;
   value.roundToRupee = previous ? previous.roundToRupee : true;
   if (value.guestPhone !== previous?.guestPhone && value.guestPhone !== undefined) {
-    const phone = parseIndianPhone(value.guestPhone);
-    if (phone === undefined) throw new ApiError(400, 'Enter a valid Indian guest mobile number.');
+    const phone = parseContactPhone(value.guestPhone);
+    if (phone === undefined) throw new ApiError(400, 'Enter a valid guest phone number with the country code for international numbers.');
     value.guestPhone = phone;
   }
   if (value.staffId && !await UserModel.exists({ _id: value.staffId, active: true }).session(session)) throw new ApiError(400, 'Choose an active waiter.');
@@ -222,8 +225,9 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
     if ((!old && (!dish || dish.price !== line.price) || old && old.price !== line.price) && !line.priceReason?.trim()) throw new ApiError(400, 'Add a reason for the changed dish price.');
   }
   const subtotal = totals(value.items, value.taxRate).subtotal;
-  if (user.role !== 'Owner' && !isDeepStrictEqual(value.discount, previous?.discount)) {
-    throw new ApiError(403, 'Only the Owner can add, change or remove a discount.');
+  const manageBilling = canManageBilling(user.role, user.access);
+  if (!manageBilling && !isDeepStrictEqual(value.discount, previous?.discount)) {
+    throw new ApiError(403, 'Billing access is required to add, change or remove a discount.');
   }
   if (value.discount) {
     const saving = discountAmount(value.discount, subtotal);
@@ -235,17 +239,17 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
       value.discount = { ...approved };
     } else {
       if (saving <= 0 || saving > subtotal || value.discount.kind === 'percent' && value.discount.value > 100) throw new ApiError(400, 'Check the discount amount.');
-      if (user.role === 'Owner' && (!unchangedTerms || approved.pending !== value.discount.pending)) {
+      if (manageBilling && (!unchangedTerms || approved.pending !== value.discount.pending)) {
         value.discount = { ...value.discount, pending: false, approver: user.name };
       }
     }
-    if (issuing && (value.discount.pending || value.discount.subtotal !== subtotal)) throw new ApiError(400, 'Review the discount and get owner approval before issuing.');
+    if (issuing && (value.discount.pending || value.discount.subtotal !== subtotal)) throw new ApiError(400, 'Review and approve the discount before issuing.');
   }
   const paid = sumPayments(value.payments ?? []) + (value.advance?.amount ?? 0);
   if (!Number.isSafeInteger(subtotal) || subtotal > 999_999_999 || paid > payable(value, value.taxRate)) throw new ApiError(400, 'Recorded payments exceed the bill. Correct the payments or advance first.');
   if (issuing && (!value.items.length || paid !== payable(value, value.taxRate))) throw new ApiError(400, 'Add dishes and record the full balance before issuing.');
   if (issuing && value.taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(settings.gstin)) throw new ApiError(400, 'The owner must save a valid GSTIN before issuing a taxable bill.');
-  return settings;
+  return { settings, menu };
 }
 
 export async function orderCommand(input: unknown, user: WorkspaceUser) {
@@ -260,11 +264,12 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
     const orderId = existing?._id ?? command.order.id;
     const issued = orderId && (command.type === 'issue' || previous?.status === 'Billed')
       ? await InvoiceModel.findOne({ orderId }).session(session).lean() : null;
-    if (user.role !== 'Owner' && previous && !['Draft', 'Open', 'Upcoming'].includes(previous.status) && !occupiesTable(previous) &&
-      !previous.roomTables?.length && previous.date !== serviceDay() && (issued?.payload as Bill | undefined)?.date !== serviceDay()) throw new ApiError(403, 'Only the owner can open historical orders and bills.');
+    const manageBilling = canManageBilling(user.role, user.access);
+    if (!manageBilling && previous && !['Draft', 'Open', 'Upcoming'].includes(previous.status) && !occupiesTable(previous) &&
+      !previous.roomTables?.length && previous.date !== serviceDay() && (issued?.payload as Bill | undefined)?.date !== serviceDay()) throw new ApiError(403, 'Billing access is required to open historical orders and bills.');
     if (command.type === 'issue') {
       if (issued) {
-        if (user.role !== 'Owner' && (issued.payload as Bill).date !== serviceDay() && (!previous || !occupiesTable(previous) && !previous.roomTables?.length)) throw new ApiError(403, 'Only the owner can open historical bills.');
+        if (!manageBilling && (issued.payload as Bill).date !== serviceDay() && (!previous || !occupiesTable(previous) && !previous.roomTables?.length)) throw new ApiError(403, 'Billing access is required to open historical bills.');
         const bill = (issued.correctedPayload ?? issued.payload) as Bill;
         return { order: previous ?? bill.order, bill: visibleBill(bill, user.role) };
       }
@@ -275,6 +280,7 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
     if (previous?.status === 'Billed' && !['depart', 'log'].includes(command.type)) throw new ApiError(409, 'This bill has already been issued. Ask the owner to open the bill and choose Correct bill or Record refund.');
     const now = new Date().toISOString();
     let order: Visit;
+    let billingContext: Awaited<ReturnType<typeof validateOrder>> | undefined;
     if (command.type === 'depart' || command.type === 'log') {
       if (!previous || command.type === 'depart' && previous.status !== 'Billed') throw new ApiError(400, 'Issue the bill before confirming departure.');
       if (command.type === 'depart' && previous.guestLeftAt) return { order: previous };
@@ -307,7 +313,7 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
       if (!isDeepStrictEqual(previous?.payments ?? [], order.payments ?? []) || !isDeepStrictEqual(previous?.advance, order.advance)) {
         throw new ApiError(409, 'Use Record payment or Reverse payment in checkout to change payments.');
       }
-      await validateOrder(order, previous, user, session, command.type === 'issue');
+      billingContext = await validateOrder(order, previous, user, session, command.type === 'issue');
       if (retryingCreation && previous) {
         // A lost create response can be retried with edits until another save changes the record.
         const { revision: _revision, updatedAt: _updatedAt, ...savedFields } = visitInput.parse(previous);
@@ -337,8 +343,8 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
     order.updatedAt = now;
     order.events = [...(previous?.events ?? []), event(user, command.action, changes.join(' · '))];
     let bill: Bill | undefined;
-    if (command.type === 'issue') {
-      const settings = await business(session);
+    if (command.type === 'issue' && billingContext) {
+      const { settings, menu } = billingContext;
       const day = serviceDay(), year = Number(day.slice(0, 4)) - (Number(day.slice(5, 7)) < 4 ? 1 : 0);
       const series = String(year).slice(2) + String(year + 1).slice(2);
       const counter = await CounterModel.findByIdAndUpdate('invoice-' + series, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session }).lean();
@@ -353,19 +359,19 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
       }
       bill = { id, order: { ...order }, date: day, time: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(new Date()),
         payments: order.payments ?? [], taxRate: order.taxRate!, business: { ...settings, taxRate: order.taxRate! },
-        tableName: (await catalog(session)).tables.find(row => row.id === order.table)?.name,
+        tableName: menu.tables.find(row => row.id === order.table)?.name,
         ...(command.gstReviewReason !== undefined && { gstReview: command.gstReviewReason === null ? null : { at: now, by: user.name, reason: command.gstReviewReason } }) };
       await InvoiceModel.create([{ _id: id, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
     }
     await OrderModel.updateOne({ _id: order.id }, { $set: { payload: snapshot(order), status: order.status, table: order.table, occupied: order.kind === 'Room guest food' ? Boolean(order.roomTables?.length) : occupiesTable(order), revision: order.revision },
       ...(!existing && command.requestId ? { $setOnInsert: { requestId: command.requestId } } : {}) }, { upsert: true, session });
     await AuditModel.create([{ actor: user.name, action: command.action, entityId: order.id, detail: changes.join(' · ') }], { session });
-    return { order, bill: visibleBill(bill, user.role) };
+    return { order, bill: visibleBill(bill, user.role), ...(bill ? { freshInvoice: true } : {}) };
   });
 }
 
 export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
-  owner(user);
+  requireBilling(user);
   const { orderId, customerId } = z.object({ orderId: key.min(1), customerId: key.min(1) }).parse(input);
   return transaction(async session => {
     const record = await OrderModel.findById(orderId).session(session).lean();
@@ -390,7 +396,7 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
 }
 
 export async function refundCommand(input: unknown, user: WorkspaceUser) {
-  owner(user);
+  requireBilling(user);
   const value = z.object({ id: z.string().uuid(), billId: key, amount: money.refine(value => value > 0), method,
     reason: z.string().trim().min(1).max(240), cancelled: z.boolean(), alreadyReturned: money }).parse(input);
   return transaction(async session => {
@@ -485,7 +491,7 @@ const correctedVisitDetails = z.strictObject({
 });
 
 export async function correctBill(input: unknown, user: WorkspaceUser) {
-  owner(user);
+  requireBilling(user);
   const value = z.object({
     id: z.string().uuid(), billId: key.min(1), version: z.number().int().nonnegative(),
     alreadyReturned: money, reason: text.trim().min(1).max(240), method,
@@ -518,8 +524,8 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     if (returned !== value.alreadyReturned) throw conflict();
     if (new Set(value.items.map(item => item.id)).size !== value.items.length) throw new ApiError(400, 'Combine duplicate dish rows.');
     if (value.items.some(item => (item.servedQuantity ?? 0) > item.quantity)) throw new ApiError(400, 'Served quantity cannot exceed ordered quantity.');
-    const guestPhone = value.guestPhone === (previous.order.guestPhone ?? '') ? value.guestPhone : parseIndianPhone(value.guestPhone);
-    if (guestPhone === undefined) throw new ApiError(400, 'Enter a valid Indian guest mobile number.');
+    const guestPhone = value.guestPhone === (previous.order.guestPhone ?? '') ? value.guestPhone : parseContactPhone(value.guestPhone);
+    if (guestPhone === undefined) throw new ApiError(400, 'Enter a valid guest phone number with the country code for international numbers.');
     const stored = await OrderModel.findById(record.orderId).session(session).lean();
     if (!stored) throw new ApiError(409, 'The original order is unavailable.');
     const current = stored.payload as Visit;

@@ -5,13 +5,13 @@ import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { connectDatabase, databaseConfigured } from './database';
 import { SessionModel, UserModel } from './models';
-import type { Role } from '../demo';
+import { accountAccess, type AccountAccess } from '../staff-access';
 
 const scrypt = promisify(nodeScrypt);
 // Local apps on different ports still share the localhost cookie namespace.
 export const sessionCookie = process.env.MONGODB_DB?.trim() === 'sweet_rascal_demo' ? 'sr_demo_session' : 'sr_session';
 export const sessionLifetime = 12 * 60 * 60;
-export type WorkspaceUser = { id: string; email: string; name: string; role: Role };
+export type WorkspaceUser = { id: string; email: string; name: string } & AccountAccess;
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -50,7 +50,7 @@ export async function currentUser(): Promise<WorkspaceUser | null> {
   const session = await SessionModel.findOne({ _id: tokenHash(raw), expiresAt: { $gt: new Date() } }).lean();
   if (!session) return null;
   const user = await UserModel.findOne({ _id: session.userId, active: true }).lean();
-  return user ? { id: user._id, email: user.email, name: user.name, role: user.role as Role } : null;
+  return user ? { id: user._id, email: user.email, name: user.name, ...accountAccess(user.role, user.access, user.roleName) } : null;
 }
 export async function requireUser(ownerOnly = false) {
   const user = await currentUser();

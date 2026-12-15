@@ -86,6 +86,13 @@ h3 { font-weight: 700; }
 b, strong { font-weight: 700; }
 small { color: var(--muted); font-size: .83rem; }
 svg { flex: none; }
+[data-openable] { cursor: pointer; }
+@media (hover: hover) {
+  .table-card[data-openable]:hover { border-color: #d49a90; background: #fff2ed; box-shadow: 0 4px 15px #75201d1a; }
+  .table-card[data-status="Available"][data-openable]:hover { border-color: #93b69a; background: #f1f8f1; }
+  .data-table tr[data-openable]:hover > td, .mobile-tickets li[data-openable]:hover .ticket-card { background: var(--accent-soft); }
+}
+.table-card[data-openable]:focus-within { border-color: var(--accent); }
 .workspace { display: grid; min-height: 100dvh; grid-template-columns: 112px minmax(0, 1fr); }
 .sidebar { position: sticky; top: 0; height: 100dvh; background: var(--white); color: #584744; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 25px 16px 15px; overflow-y: auto; z-index: 20; }
 .brand-button { text-align: left; padding: 0 7px 20px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
@@ -107,6 +114,9 @@ svg { flex: none; }
 .sidebar { scrollbar-width: none; }
 .sidebar::-webkit-scrollbar, .sidebar > nav::-webkit-scrollbar { display: none; }
 .header-profile { flex: none; text-decoration: none; }
+.top-actions .workspace-role { display: inline-block; max-width: min(120px, 23vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rf-draft-review { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.rf-draft-review li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
 .header-account { position: relative; flex: none; }
 .header-account > summary { list-style: none; cursor: pointer; }
 .header-account > summary::-webkit-details-marker { display: none; }

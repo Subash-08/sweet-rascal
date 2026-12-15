@@ -31,8 +31,14 @@
 }
 
 .sr-invoice-admin {
-  width: min(100%, 210mm);
-  margin: 16px auto 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+@media (max-width: 600px) {
+  .sr-invoice-admin .btn { flex: 1 1 auto; }
 }
 
 .sr-invoice-sheet {
@@ -446,33 +452,6 @@
   font-style: italic;
 }
 
-.sr-invoice-share-steps {
-  list-style: decimal;
-  padding-inline-start: 20px;
-  margin-bottom: 12px;
-}
-
-.sr-invoice-share-steps li + li {
-  margin-top: 5px;
-}
-
-.sr-invoice-share-note {
-  margin: 10px 0;
-  font-size: .88rem;
-}
-
-.sr-invoice-share-note:empty {
-  margin: 0;
-}
-
-.sr-invoice-message {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #faf1ee;
-  margin: 12px 0;
-  overflow-wrap: anywhere;
-}
-
 @media screen and (max-width: 650px) {
   .sr-invoice-head {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -538,8 +517,6 @@
   size: A4 portrait;
   margin: 10mm 11mm 17mm;
 }
-.sr-whatsapp-actions { display: inline-flex; align-items: center; gap: 4px; }
-.sr-invoice-share-hint { margin-bottom: 12px; overflow-wrap: anywhere; }
 
 @media print {
   .sr-invoice-preview .sr-invoice-controls,

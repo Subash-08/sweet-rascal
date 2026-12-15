@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { contactFullName, rupees, shortDate, type Guest } from '../lib/demo';
+import { displayPhone } from '../lib/phone';
 import type { HistoryRow } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
 import { DataTable, Empty, Title } from './ui';
@@ -138,7 +139,7 @@ export function ConnectedCustomers({ refresh, add, select, canExport, footer }: 
       {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div> :
         loading ? <WorkspaceSkeleton label="Loading customers…" layout="cards" /> : data?.items.length ? <div className="customer-directory-grid">{data.items.map(guest =>
           <article className="customer-list-card" key={guest.id}>
-            <div className="customer-card-main"><h2>{contactFullName(guest)}</h2><p>{guest.phone ? '+91 ' + guest.phone : 'No mobile number'}</p></div>
+            <div className="customer-card-main"><h2>{contactFullName(guest)}</h2><p>{guest.phone ? displayPhone(guest.phone) : 'No mobile number'}</p></div>
             {guest.sync !== 'No phone' && <Status status={guest.sync} />}
             <button type="button" className="btn secondary compact" aria-label={'View customer ' + contactFullName(guest)}
               disabled={opening === guest.id} onClick={() => void open(guest)}>{opening === guest.id ? 'Opening…' : 'View customer'}<ArrowRight size={15} aria-hidden="true" /></button>

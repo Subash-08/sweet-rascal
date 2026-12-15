@@ -28,7 +28,7 @@ export type Payment = { amount: number; method: Method; date: string };
 export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: 'Non-veg' | 'Egg' | 'Veg'; description: string };
 export type Line = { id: string; name: string; price: number; quantity: number; note?: string; priceReason?: string; servedQuantity?: number };
 export const contactNoteMaxLength = 3000;
-export type Guest = { id: string; name: string; middleName?: string | null; surname?: string | null; phone: string; notes: string; contactNote?: string; companions: {id?: string; name: string; surname?: string | null; phone: string; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; shared?: boolean };
+export type Guest = { id: string; name: string; middleName?: string | null; surname?: string | null; phone: string; phoneOriginal?: string | null; notes: string; contactNote?: string; companions: {id?: string; name: string; surname?: string | null; phone: string; phoneOriginal?: string | null; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number };
 export const contactFullName = ({ name, middleName, surname }: { name: string; middleName?: string | null; surname?: string | null }) =>
   [name, middleName, surname].filter(Boolean).join(' ');
 export function companionGoogleMode(companion: Guest['companions'][number]) {

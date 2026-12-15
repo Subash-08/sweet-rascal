@@ -1,5 +1,6 @@
 import 'server-only';
 import { Schema, model, models, type InferSchemaType, type Model } from 'mongoose';
+import { accessPresets } from '../staff-access';
 
 const options = { timestamps: true, strict: 'throw' as const };
 const userSchema = new Schema({
@@ -8,6 +9,8 @@ const userSchema = new Schema({
   name: { type: String, required: true },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ['Owner', 'Staff'], required: true },
+  access: { type: String, enum: accessPresets },
+  roleName: { type: String, trim: true, maxlength: 40 },
   active: { type: Boolean, default: true },
 }, options);
 userSchema.index({ email: 1 }, { unique: true });
@@ -22,14 +25,14 @@ sessionSchema.index({ userId: 1 });
 const companionSchema = new Schema({
   id: { type: String, required: true }, name: { type: String, required: true },
   surname: { type: String },
-  phone: { type: String, required: true }, saveToGoogle: { type: Boolean, default: false },
+  phone: { type: String, required: true }, phoneOriginal: String, saveToGoogle: { type: Boolean, default: false },
   googleMode: { type: String, enum: ['grouped', 'separate', 'none'] },
 }, { _id: false });
 const customerSchema = new Schema({
   _id: { type: String, required: true }, name: { type: String, required: true },
   middleName: { type: String },
   surname: { type: String },
-  nameKey: { type: String, required: true }, phone: { type: String, default: '' },
+  nameKey: { type: String, required: true }, phone: { type: String, default: '' }, phoneOriginal: String,
   notes: { type: String, default: '' }, contactNote: { type: String, default: '' },
   companions: { type: [companionSchema], default: [] },
   assigned: { type: String, enum: ['Owner', 'Staff'], required: true },

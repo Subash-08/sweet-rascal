@@ -1,6 +1,6 @@
 'use client';
 
-import { cloneElement, isValidElement, useId, useState, type FormEvent, type ReactNode, type Ref } from 'react';
+import { cloneElement, isValidElement, useId, useState, type FormEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { ArrowDownUp, ChevronLeft, ChevronRight, Search, X, Inbox } from 'lucide-react';
 import { HeartMark } from './heart-mark';
 
@@ -59,10 +59,17 @@ export function SearchInput({ value, onChange, placeholder }: { value: string; o
 }
 
 export type Column<T> = { label: string; render: (row: T) => ReactNode; sort?: (row: T) => string | number; numeric?: boolean };
-export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard, rowState }: {
+export function clickItem(event: MouseEvent<HTMLElement>, open: (() => void) | undefined) {
+  if (!open || event.defaultPrevented || window.getSelection()?.type === 'Range') return;
+  if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea, label, summary, [role="button"]')) return;
+  open();
+}
+
+export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard, rowState, openRow }: {
   columns: Column<T>[]; rows: T[]; search?: (row: T) => string; placeholder?: string; filters?: ReactNode; empty?: string; pageSize?: number;
   mobileCard?: (row: T) => ReactNode;
   rowState?: (row: T) => 'pending' | 'complete' | 'closed';
+  openRow?: (row: T) => (() => void) | undefined;
 }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ index: number; direction: number }>();
@@ -89,8 +96,14 @@ export function DataTable<T extends { id: string }>({ columns, rows, search, pla
       <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map((column, index) => <th key={column.label} scope="col" className={column.numeric ? 'numeric' : ''}
         aria-sort={sort?.index === index ? (sort.direction === 1 ? 'ascending' : 'descending') : undefined}>
         {column.sort ? <button className="sort-button" onClick={() => { setSort({ index, direction: sort?.index === index ? -sort.direction : 1 }); setPage(0); }}>{column.label}<ArrowDownUp size={12} /></button> : column.label}</th>)}</tr></thead>
-        <tbody>{visibleRows.map(row => <tr key={row.id} data-ticket-state={rowState?.(row)}>{columns.map(column => <td key={column.label} data-label={column.label} className={column.numeric ? 'numeric' : ''}>{column.render(row)}</td>)}</tr>)}</tbody></table></div>
-      {mobileCard && <ul className="mobile-tickets" aria-label="Tickets">{visibleRows.map(row => <li key={row.id} data-ticket-state={rowState?.(row)}>{mobileCard(row)}</li>)}</ul>}
+        <tbody>{visibleRows.map(row => {
+          const open = openRow?.(row);
+          return <tr key={row.id} data-ticket-state={rowState?.(row)} data-openable={open ? '' : undefined} onClick={open && (event => clickItem(event, open))}>{columns.map(column => <td key={column.label} data-label={column.label} className={column.numeric ? 'numeric' : ''}>{column.render(row)}</td>)}</tr>;
+        })}</tbody></table></div>
+      {mobileCard && <ul className="mobile-tickets" aria-label="Tickets">{visibleRows.map(row => {
+        const open = openRow?.(row);
+        return <li key={row.id} data-ticket-state={rowState?.(row)} data-openable={open ? '' : undefined} onClick={open && (event => clickItem(event, open))}>{mobileCard(row)}</li>;
+      })}</ul>}
       {results.length > pageSize && <div className="table-foot"><span>{currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, results.length)} of {results.length}</span><div className="row"><button className="icon-button" aria-label="Previous page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={17} /></button><button className="icon-button" aria-label="Next page" disabled={currentPage === maxPage} onClick={() => setPage(currentPage + 1)}><ChevronRight size={17} /></button></div></div>}
     </>}
   </div>;

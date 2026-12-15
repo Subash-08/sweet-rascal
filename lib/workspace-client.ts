@@ -1,6 +1,7 @@
-import type { Business, Database, Role } from './demo';
+import type { Business, Database } from './demo';
+import type { AccountAccess } from './staff-access';
 
-export type SignedInUser = { id: string; name: string; email: string; role: Role };
+export type SignedInUser = { id: string; name: string; email: string } & AccountAccess;
 export type ConnectedWorkspace = { user: SignedInUser; business: Business; operations: Omit<Database, 'guests' | 'business'> & { revision: number; syncVersion: string } };
 
 export const workspaceSessionExpired = 'sweet-rascal:session-expired';

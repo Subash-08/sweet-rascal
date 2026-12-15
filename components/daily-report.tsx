@@ -186,7 +186,7 @@ function DailyHistory({ day, resource, firstPage, onBill, onOrder }: Links & {
   ];
   return <div className="daily-records" aria-busy={busy}>
     {error && <p className="error" role="alert">{error}</p>}
-    <DataTable columns={columns} rows={data.items} pageSize={data.pageSize} empty={`No ${resource} recorded on this day`} mobileCard={row => {
+    <DataTable columns={columns} rows={data.items} pageSize={data.pageSize} openRow={row => reference(row)?.open} empty={`No ${resource} recorded on this day`} mobileCard={row => {
       const link = reference(row);
       return <TicketCard reference={link?.id || row.id} guest={row.guest || 'Walk-in guest'}
         context={[displayTime(row), row.kind, row.paymentType, row.reason, row.actor, row.detail].filter(Boolean).join(' · ')}

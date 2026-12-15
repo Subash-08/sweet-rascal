@@ -3,18 +3,18 @@
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
 import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, contactFullName, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
-import { Badge, DataTable, Dialog, Empty, Field, Form, Title, fieldValue } from './ui';
+import { Badge, DataTable, Dialog, Empty, Field, Form, Title, clickItem, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
 import { ContactNote } from './contact-note';
-import { indianPhoneDigits, parseIndianPhone } from '../lib/indian-phone';
+import { displayPhone, parseContactPhone } from '../lib/phone';
 
 export type Update = (value: SetStateAction<Database>) => void | Promise<void>;
 const recordId = (prefix: string) => prefix + '-' + crypto.randomUUID();
 
 const reservesTable = (order: Visit) => order.kind !== 'Parcel' && !order.guestLeftAt && order.status === 'Upcoming';
 
-export function Dining({ data, allOrders, role, update, open, start, startParcel, notify, depart }: { data: Database; allOrders: Visit[]; role: Role; update: Update; open: (order: Visit) => void; start: (table: string) => void; startParcel?: () => void; notify: (message: string) => void; depart: (order: Visit) => void }) {
+export function Dining({ data, allOrders, role, canAddTable = true, update, open, start, startParcel, notify, depart }: { data: Database; allOrders: Visit[]; role: Role; canAddTable?: boolean; update: Update; open: (order: Visit) => void; start: (table: string) => void; startParcel?: () => void; notify: (message: string) => void; depart: (order: Visit) => void }) {
   const [area, setArea] = useState('All areas');
   const [filter, setFilter] = useState('All statuses');
   const [editing, setEditing] = useState<Table | 'new'>();
@@ -31,12 +31,14 @@ export function Dining({ data, allOrders, role, update, open, start, startParcel
   const edit = editing === 'new' ? undefined : editing;
   return <><Title title="Dining tables" subtitle="Select an available table to take a dine-in order." action={<>
     {startParcel && <button className="btn secondary" onClick={startParcel}><Package size={17} /> Parcel</button>}
-    <button className="btn secondary" onClick={() => setEditing('new')}><Plus size={17} /> Add table</button>
+    {canAddTable && <button className="btn secondary" onClick={() => setEditing('new')}><Plus size={17} /> Add table</button>}
   </>} />
     <div className="dining-tools">{showAreas && <div className="chips" aria-label="Dining areas">{areas.map(name => <button key={name} aria-pressed={activeArea === name} className={activeArea === name ? 'active' : ''} onClick={() => setArea(name)}>{name}</button>)}</div>}<select aria-label="Table status" value={filter} onChange={e => setFilter(e.target.value)}>{['All statuses', 'Available', 'Occupied', 'Reserved'].map(status => <option key={status}>{status}</option>)}</select></div>
     <div className="table-cards">{visible.map(({ table, order, status }) => {
       const visibleOrder = order && data.orders.some(item => item.id === order.id) ? order : undefined;
-      return <section key={table.id} className="panel table-card" data-status={status}><div className="section-head"><span className="row-icon"><Grid2X2 size={20} /></span><Status status={status} /></div><h2>{table.name}</h2><p>{table.area} · {table.seats} seats</p>
+      const openTable = !order ? () => start(table.id) : order.kind === 'Room guest food' || order.status === 'Billed' || visibleOrder ? () => open(order) : undefined;
+      return <section key={table.id} className="panel table-card" data-status={status} data-openable={openTable ? '' : undefined}
+        onClick={openTable && (event => clickItem(event, openTable))}><div className="section-head"><span className="row-icon"><Grid2X2 size={20} /></span><Status status={status} /></div><h2>{table.name}</h2><p>{table.area} · {table.seats} seats</p>
         <div className="section-head">
           {order?.kind === 'Room guest food' ? <button className="text-button" onClick={() => open(order)}>Room food order <ArrowRight size={15} /></button> : order?.status === 'Billed' ? <div className="table-departure"><small>Bill issued · table occupied</small><button className="text-button" onClick={() => depart(order)}>Confirm departure <ArrowRight size={15} /></button><button className="text-button" onClick={() => open(order)}>View bill</button></div> : <button disabled={Boolean(order && !visibleOrder)} className="text-button" onClick={() => visibleOrder ? open(visibleOrder) : start(table.id)}>
             {visibleOrder?.status === 'Draft' ? 'Resume draft' : visibleOrder ? 'View order' : order ? 'Assigned to staff' : 'Start at table'} <ArrowRight size={15} />
@@ -89,6 +91,7 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   const rows = data.orders.filter(order => status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
   return <><Title title="Orders" subtitle={historyLimited ? 'Active service, drafts and recent completed orders. Use Bills or Activity for older records.' : 'Resume drafts and track dine-in, parcel and billing progress.'} action={<button className="btn primary" onClick={start}><Plus size={17} /> New order</button>} />
     <DataTable rows={rows} search={order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
+      openRow={order => { const linked = billsByOrder.get(order.id); return linked ? () => bill(linked) : order.status !== 'Cancelled' && order.status !== 'Billed' ? () => open(order) : undefined; }}
       mobileCard={order => {
         const linked = billsByOrder.get(order.id);
         const due = Math.max(0, payable(order, data.business.taxRate) - (order.advance?.amount ?? 0) - sumPayments(order.payments ?? []));
@@ -199,29 +202,29 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     if (saving.current) return;
     const name = fieldValue(form, 'name'), rawPhone = fieldValue(form, 'phone');
     if (!name) return 'Enter the customer’s name.';
-    const phone = parseIndianPhone(rawPhone);
-    if (phone === undefined) return 'Mobile number: enter a valid Indian mobile number or leave it blank.';
-    const shared = Boolean(phone && guests.some(item => item.id !== guest?.id && indianPhoneDigits(item.phone) === phone));
-    if (shared && !form.has('shared')) return 'That phone is already saved. Confirm that it is shared.';
-    const invalidContact = companions.findIndex(item => !item.name.trim() || !parseIndianPhone(item.phone));
+    const phone = parseContactPhone(rawPhone);
+    if (phone === undefined) return 'Enter a valid phone number with the country code for international numbers.';
+    if (!phone && (!guest || guest.phone)) return 'Enter the customer’s mobile number.';
+    if (phone && phone !== guest?.phone && guests.some(item => item.id !== guest?.id && parseContactPhone(item.phone) === phone)) return 'This mobile number already belongs to a customer. Search for that customer by number.';
+    const invalidContact = companions.findIndex(item => !item.name.trim() || !parseContactPhone(item.phone));
     if (invalidContact !== -1) {
       return 'Additional contact ' + (invalidContact + 1) + ': ' +
-        (!companions[invalidContact].name.trim() ? 'enter a name.' : 'enter a valid Indian mobile number.');
+        (!companions[invalidContact].name.trim() ? 'enter a name.' : 'enter a valid phone number with its country code.');
     }
     const syncing = companions.filter(item => companionGoogleMode(item) !== 'none');
     if (!phone && syncing.some(item => companionGoogleMode(item) === 'grouped')) return 'Enter the customer’s main mobile number to group additional numbers.';
-    const syncPhones = [phone, ...syncing.map(item => indianPhoneDigits(item.phone))].filter(Boolean);
+    const syncPhones = [phone, ...syncing.map(item => parseContactPhone(item.phone))].filter(Boolean);
     if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
       id: customerId.current ??= recordId('guest'), name,
       middleName: fieldValue(form, 'middleName') || (guest?.middleName == null ? undefined : ''),
-      surname: surnameValue(form, 'surname', guest?.surname), phone,
-      revision: guest?.revision, shared: form.has('shared'),
+      surname: surnameValue(form, 'surname', guest?.surname), phone, phoneOriginal: guest?.phoneOriginal && phone === guest.phone ? guest.phoneOriginal : rawPhone,
+      revision: guest?.revision,
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
       companions: companions.map((item, index) => ({ id: item.id ?? recordId('companion'), name: item.name.trim(),
         surname: companionGoogleMode(item) === 'separate' ? surnameValue(form, 'companion-surname-' + index, item.surname) : item.surname ?? undefined,
-        phone: indianPhoneDigits(item.phone), googleMode: companionGoogleMode(item) })),
+        phone: parseContactPhone(item.phone)!, phoneOriginal: item.phoneOriginal && parseContactPhone(item.phoneOriginal) === parseContactPhone(item.phone) ? item.phoneOriginal : item.phone, googleMode: companionGoogleMode(item) })),
       assigned: guest?.assigned ?? role,
       sync: syncPhones.length ? 'Sync pending' : 'No phone',
     };
@@ -232,8 +235,8 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     <Field label="First name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
     <Field label="Middle name (optional)"><input name="middleName" autoComplete="additional-name" maxLength={120} defaultValue={guest?.middleName ?? ''} /></Field>
     <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} />
-    <Field label="Mobile number"><input name="phone" type="tel" maxLength={24} placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
-    <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>
+    <Field label="Phone number"><input name="phone" type="tel" autoComplete="tel" maxLength={64} placeholder="e.g. +91 98765 43210" defaultValue={guest?.phone} required={!guest || Boolean(guest.phone)} aria-describedby="customer-phone-format" /></Field>
+    <p className="hint wide" id="customer-phone-format">For numbers outside India, include the country code with +.</p>
     <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
     <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" disabled={companions.length >= 10} onClick={() => setCompanions([...companions, { id: recordId('companion'), name: '', phone: '', googleMode: 'grouped' }])}><Plus size={14} /> Add</button></div>
@@ -243,7 +246,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
           <legend className="sr-only">Additional contact {index + 1}</legend>
           <div className="companion">
             <input aria-label={'Contact ' + (index + 1) + ' name'} maxLength={120} placeholder={companionGoogleMode(item) === 'separate' ? 'First name' : 'Name'} value={item.name} onChange={event => change({ name: event.target.value })} />
-            <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" maxLength={24} placeholder="Mobile" value={item.phone} onChange={event => change({ phone: event.target.value })} />
+            <input aria-label={'Contact ' + (index + 1) + ' phone'} type="tel" maxLength={64} placeholder="Phone number" value={item.phone} onChange={event => change({ phone: event.target.value })} />
             <button type="button" className="text-button" aria-label={'Remove contact ' + (index + 1)} onClick={() => setCompanions(current => current.filter((_, i) => i !== index))}>Remove</button>
           </div>
           <Field label="Save to Google"><select value={companionGoogleMode(item)} onChange={event => change({ googleMode: event.target.value as 'grouped' | 'separate' | 'none' })}>
@@ -281,12 +284,12 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
   const contactStatus = (guest: Guest) => isSampleGuest(guest.id) ? 'Sample' : guest.sync;
   if (selected) {
     const visits = previousBills ? [] : data.bills.filter(bill => bill.order.guestId === selected.id);
-    return <><Title title={contactFullName(selected)} subtitle={selected.phone ? '+91 ' + selected.phone : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button><button className="btn primary" onClick={() => edit(selected)}>Edit customer</button></>} />
-      <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? '+91 ' + selected.phone : 'No mobile number'}</p><Status status={contactStatus(selected)} />{selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
+    return <><Title title={contactFullName(selected)} subtitle={selected.phone ? displayPhone(selected.phone) : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button><button className="btn primary" onClick={() => edit(selected)}>Edit customer</button></>} />
+      <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? displayPhone(selected.phone) : 'No mobile number'}</p><Status status={contactStatus(selected)} />{selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
         <h3>Phone contact note</h3><p>{selected.contactNote || 'No contact note added.'}</p></section>
         <section className="panel profile-card"><Users size={24} /><h2>Additional contacts</h2>
           {selected.companions.length ? selected.companions.map((item, index) => <div key={item.id ?? index} className="additional-contact-detail">
-            <p><b>{companionGoogleMode(item) === 'separate' ? contactFullName(item) : item.name}</b> · +91 {item.phone}</p>
+            <p><b>{companionGoogleMode(item) === 'separate' ? contactFullName(item) : item.name}</b> · {displayPhone(item.phone)}</p>
             <small>{companionGoogleMode(item) === 'grouped' ? 'Google destination · under ' + selected.name :
               companionGoogleMode(item) === 'separate' ? 'Google destination · separate contact' : 'Saved in Sweet Rascal only'}</small>
           </div>) : <p>No additional contacts.</p>}
@@ -300,12 +303,12 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
   }
   return <><Title title="Customers" subtitle="Find guests, contact details and previous visits." action={<button className="btn primary" onClick={add}><Plus size={17} /> Add customer</button>} />
     <DataTable rows={data.guests} search={guest => [contactFullName(guest), guest.phone, ...guest.companions.flatMap(item => [contactFullName(item), item.phone])].join(' ')} placeholder="Search name or mobile…"
-      mobileCard={guest => <TicketCard reference={guest.phone ? '+91 ' + guest.phone : 'No mobile number'} guest={contactFullName(guest)}
+      mobileCard={guest => <TicketCard reference={guest.phone ? displayPhone(guest.phone) : 'No mobile number'} guest={contactFullName(guest)}
         context={data.bills.filter(bill => bill.order.guestId === guest.id).length + ' recorded bills'} status={<Status status={contactStatus(guest)} />}
         action="View customer" actionLabel={'View customer ' + contactFullName(guest)} onOpen={() => select(guest)} />}
       columns={[
         { label: 'Customer', render: guest => <button className="text-button" onClick={() => select(guest)}>{contactFullName(guest)}<ChevronRight size={15} /></button>, sort: contactFullName },
-        { label: 'Mobile', render: guest => guest.phone ? '+91 ' + guest.phone : '—' },
+        { label: 'Mobile', render: guest => guest.phone ? displayPhone(guest.phone) : '—' },
         { label: 'Contact sync', render: guest => <Status status={contactStatus(guest)} /> },
         { label: 'Bills', numeric: true, render: guest => data.bills.filter(bill => bill.order.guestId === guest.id).length },
       ]} />
@@ -317,6 +320,7 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
   const [category, setCategory] = useState('All categories');
   const [availability, setAvailability] = useState('All availability');
   const [editing, setEditing] = useState<Dish | 'new'>();
+  const [newDishCategory, setNewDishCategory] = useState(false);
   const [categoryEdit, setCategoryEdit] = useState<{ name: string }>();
   const edit = editing === 'new' ? undefined : editing;
   const owner = role === 'Owner';
@@ -324,10 +328,11 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
     try { await update(state => ({ ...state, dishes: state.dishes.map(item => item.id === dish.id ? { ...item, available: !item.available } : item) })); } catch (error) { notify(error instanceof Error ? error.message : 'Could not update availability.'); return; }
     notify(dish.name + (dish.available ? ' marked sold out.' : ' is available.'));
   }
-  const addingCategory = owner && (tab === 'Categories' || !data.categories.length);
+  const canAddDish = tab === 'Items' && (owner || data.categories.length > 0);
+  const categoryExists = (name: string, except?: string) => data.categories.some(item => item !== except && item.toLowerCase() === name.toLowerCase());
   return <><Title title="Food & pricing" subtitle={owner ? 'Manage your menu, prices, categories and sold-out dishes.' : 'Add dishes to an existing menu category. Ask the owner to edit saved dishes.'}
-    action={(owner || tab === 'Items') && <button className="btn primary" disabled={!owner && !data.categories.length}
-      onClick={() => addingCategory ? setCategoryEdit({ name: '' }) : setEditing('new')}><Plus size={17} aria-hidden="true" /> {addingCategory ? 'Add category' : 'Add dish'}</button>} />
+    action={<>{owner && <button className={`btn ${canAddDish ? 'secondary' : 'primary'}`} onClick={() => setCategoryEdit({ name: '' })}><Plus size={17} aria-hidden="true" /> Add category</button>}
+      {canAddDish && <button className="btn primary" onClick={() => { setNewDishCategory(!data.categories.length); setEditing('new'); }}><Plus size={17} aria-hidden="true" /> Add dish</button>}</>} />
     {!owner && !data.categories.length && <p className="hint">The owner needs to create a menu category before you can add a dish.</p>}
     <div className="chips view-tabs">{(['Items', 'Categories'] as const).map(name => <button key={name} aria-pressed={tab === name} className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === 'Items' ? <DataTable rows={data.dishes.filter(dish => (category === 'All categories' || dish.category === category) && (availability === 'All availability' || (availability === 'Available') === dish.available))}
@@ -354,16 +359,24 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
       const price = parseMoney(fieldValue(form, 'price')), name = fieldValue(form, 'name');
       if (!name || !(price > 0)) return 'Enter a dish name and a valid price.';
       if (data.dishes.some(dish => dish.id !== edit?.id && dish.name.toLowerCase() === name.toLowerCase())) return 'A dish with that name already exists.';
-      const dish: Dish = { id: edit?.id ?? recordId('dish'), name, price, category: fieldValue(form, 'category'), description: fieldValue(form, 'description'), available: form.has('available'), kind: fieldValue(form, 'kind') as Dish['kind'] };
-      try { await update(state => ({ ...state, dishes: edit ? state.dishes.map(item => item.id === dish.id ? dish : item) : [...state.dishes, dish] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save dish.'; } setEditing(undefined); notify('Dish saved.');
-    }}><Field label="Dish name" wide><input name="name" required defaultValue={edit?.name} /></Field><Field label="Category"><select name="category" defaultValue={edit?.category}>{data.categories.map(name => <option key={name}>{name}</option>)}</select></Field><Field label="Type"><select name="kind" defaultValue={edit?.kind}><option>Non-veg</option><option>Egg</option><option>Veg</option></select></Field><Field label="Price (₹)"><input name="price" inputMode="decimal" required defaultValue={edit ? edit.price / 100 : undefined} /></Field><Field label="Description" wide><textarea name="description" rows={2} defaultValue={edit?.description} /></Field><label className="check-field"><input type="checkbox" name="available" defaultChecked={edit?.available ?? true} /> Available to order</label></Form></Dialog>}
+      const creatingCategory = owner && !edit && newDishCategory;
+      const dishCategory = fieldValue(form, creatingCategory ? 'newCategory' : 'category');
+      if (creatingCategory && (dishCategory.toLowerCase() === 'all categories' || categoryExists(dishCategory))) return 'Enter a unique category name.';
+      const dish: Dish = { id: edit?.id ?? recordId('dish'), name, price, category: dishCategory, description: fieldValue(form, 'description'), available: form.has('available'), kind: fieldValue(form, 'kind') as Dish['kind'] };
+      try { await update(state => ({ ...state, ...(creatingCategory ? { categories: [...state.categories, dishCategory] } : {}),
+        dishes: edit ? state.dishes.map(item => item.id === dish.id ? dish : item) : [...state.dishes, dish] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save dish.'; } setEditing(undefined); notify('Dish saved.');
+    }}><Field label="Dish name" wide><input name="name" required defaultValue={edit?.name} /></Field>
+      {owner && !edit && data.categories.length > 0 && <label className="check-field wide"><input type="checkbox" checked={newDishCategory} onChange={event => setNewDishCategory(event.target.checked)} /> Create a category for this dish</label>}
+      {owner && !edit && newDishCategory ? <Field label="New category name"><input name="newCategory" required maxLength={80} /></Field>
+        : <Field label="Category"><select name="category" defaultValue={edit?.category}>{data.categories.map(name => <option key={name}>{name}</option>)}</select></Field>}
+      <Field label="Type"><select name="kind" defaultValue={edit?.kind}><option>Non-veg</option><option>Egg</option><option>Veg</option></select></Field><Field label="Price (₹)"><input name="price" inputMode="decimal" required defaultValue={edit ? edit.price / 100 : undefined} /></Field><Field label="Description" wide><textarea name="description" rows={2} defaultValue={edit?.description} /></Field><label className="check-field"><input type="checkbox" name="available" defaultChecked={edit?.available ?? true} /> Available to order</label></Form></Dialog>}
     {categoryEdit && <Dialog title={categoryEdit.name ? 'Edit category' : 'Add category'} close={() => setCategoryEdit(undefined)}><Form close={() => setCategoryEdit(undefined)} onSave={async form => {
       const name = fieldValue(form, 'name');
-      if (!name || data.categories.some(item => item !== categoryEdit.name && item.toLowerCase() === name.toLowerCase())) return 'Enter a unique category name.';
+      if (!name || name.toLowerCase() === 'all categories' || categoryExists(name, categoryEdit.name)) return 'Enter a unique category name.';
       try { await update(state => ({ ...state, categories: categoryEdit.name ? state.categories.map(item => item === categoryEdit.name ? name : item) : [...state.categories, name], dishes: state.dishes.map(dish => dish.category === categoryEdit.name ? { ...dish, category: name } : dish) })); } catch (error) { return error instanceof Error ? error.message : 'Could not save category.'; }
       if (category === categoryEdit.name) setCategory(name);
       setCategoryEdit(undefined); notify('Category saved.');
-    }}><Field label="Category name" wide><input name="name" required defaultValue={categoryEdit.name} /></Field></Form></Dialog>}
+    }}><Field label="Category name" wide><input name="name" required maxLength={80} defaultValue={categoryEdit.name} /></Field></Form></Dialog>}
   </>;
 }
 

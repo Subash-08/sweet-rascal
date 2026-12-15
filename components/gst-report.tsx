@@ -158,7 +158,7 @@ export function GstReport({ onBill, refresh }: { onBill: (id: string) => void; r
         <p>Total charged adds up each bill’s final amount after any round-off. Sales incl. GST adds up the amounts before round-off.</p>
         <p>GST totals and workbooks show amounts at issue. See Refunds for amounts returned by refund date. Voided invoices are excluded from the totals shown here.</p>
       </section>
-      <DataTable key={requestKey} rows={current.data!.items} pageSize={gstPageSize} empty="No GST invoices match these filters"
+      <DataTable key={requestKey} rows={current.data!.items} pageSize={gstPageSize} empty="No GST invoices match these filters" openRow={row => () => onBill(row.id)}
         columns={[
           { label: 'Bill', render: row => <button type="button" className="text-button" onClick={() => onBill(row.id)}>{row.id}</button> },
           { label: 'Date (IST)', render: row => shortDate(row.date) },

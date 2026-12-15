@@ -33,7 +33,7 @@ function rowTime(row: HistoryRow) {
 }
 
 type HistoryProps = {
-  resource: HistoryResource; role: Role; onBill: (id: string) => void; onOrder: (id: string) => void; refresh?: number;
+  resource: HistoryResource; role: Role; onBill: (id: string) => void; onOrder: (id: string) => void; refresh?: number; billingAccess?: boolean;
 };
 
 export function ConnectedHistory(props: HistoryProps) {
@@ -43,12 +43,12 @@ export function ConnectedHistory(props: HistoryProps) {
   return <HistoryView key={props.resource === 'sales' ? tab || 'sales' : props.resource} {...props} />;
 }
 
-function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryProps) {
+function HistoryView({ resource, role, onBill, onOrder, refresh = 0, billingAccess }: HistoryProps) {
   const pathname = usePathname(), searchParams = useSearchParams();
   const urlQuery = searchParams.toString();
   const [navigationPending, startTransition] = useTransition();
   const filterId = useId(), hintId = useId();
-  const today = serviceDay(), staffBills = role === 'Staff' && resource === 'bills';
+  const today = serviceDay(), staffBills = role === 'Staff' && !billingAccess && (resource === 'bills' || resource === 'payments');
   const tab = searchParams.get('tab');
   const active: HistoryResource = resource === 'sales' && (tab === 'refunds' || tab === 'activity') ? tab : resource;
   const defaultFrom = staffBills ? today : active === 'activity' ? new Date(Date.parse(today) - 6 * 86_400_000).toISOString().slice(0, 10) : today.slice(0, 8) + '01';
@@ -237,7 +237,7 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
         {active === 'bills' && <Field label="Bill status"><select name="status" value={status} onChange={event => update({ status: event.target.value })}>{statuses.map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
         <div className="ch-reset"><button type="button" className="text-button" onClick={reset}>Reset Filters</button></div>
       </div>}
-      {resource !== 'sales' && <p className="ch-hint" id={hintId}>{staffBills ? 'Staff can view today’s bills only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>}
+      {resource !== 'sales' && <p className="ch-hint" id={hintId}>{staffBills ? 'This account can view today’s records only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>}
       {customer && <p className="ch-hint">Showing bills for the selected customer. Reset Filters to see all customers.</p>}
       {active === 'refunds' && <p className="ch-hint">Open a bill and choose Record refund after returning the money. The original bill stays available.</p>}
       {active === 'activity' && <p className="ch-hint">Activity loads 10 records at a time. Change the dates to look further back.</p>}
@@ -253,7 +253,10 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
       <p>Totals cover every matching record across all pages.{(active === 'bills' || active === 'sales') && ' Sales include GST. Sales totals exclude voided bills; refunds are listed separately.'}{method !== 'all' && (active === 'bills' || active === 'sales') && ' The method filter includes each matching bill’s full sales amount.'}{(active === 'sales' || active === 'refunds') && ' Refunds are listed by refund date.'}{active === 'payments' && ' Includes advances. Refunds are listed separately.'}</p>
     </section>}
     <section className="ch-results" aria-label={labels[active] + ' records'} aria-busy={blocked && !validation}>
-      {validation ? <div className="panel"><Empty title="Check your filters" detail="Correct the filters above to load history." /></div> : blocked ? <WorkspaceSkeleton label={'Loading ' + labels[active].toLowerCase() + '...'} /> : error ? <div className="panel ch-state" role="alert"><strong>Could not load history</strong><p>{error}</p><button type="button" className="btn secondary" onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />Retry History</button></div> : data ? <DataTable key={requestKey} rows={data.items} columns={columns} pageSize={20} mobileCard={mobileCard} empty={'No ' + labels[active].toLowerCase() + ' match these filters'} /> : null}
+      {validation ? <div className="panel"><Empty title="Check your filters" detail="Correct the filters above to load history." /></div> : blocked ? <WorkspaceSkeleton label={'Loading ' + labels[active].toLowerCase() + '...'} /> : error ? <div className="panel ch-state" role="alert"><strong>Could not load history</strong><p>{error}</p><button type="button" className="btn secondary" onClick={() => setRetry(value => value + 1)}><RefreshCw size={16} aria-hidden="true" />Retry History</button></div> : data ? <DataTable key={requestKey} rows={data.items} columns={columns} pageSize={20} mobileCard={mobileCard} openRow={row => {
+        const id = billId(row);
+        return id ? () => onBill(id) : row.orderId ? () => onOrder(row.orderId!) : undefined;
+      }} empty={'No ' + labels[active].toLowerCase() + ' match these filters'} /> : null}
     </section>
     <nav className="ch-pagination" aria-label="History pages"><span>{data && active !== 'activity' ? `Page ${page} · ${data.items.length} shown of ${data.total} records` : `Page ${page}`}</span><div><button type="button" className="btn secondary" disabled={!data?.previous || blocked} onClick={() => data?.previous && update({ after: null, before: data.previous, page: String(Math.max(1, page - 1)) }, true)}><ChevronLeft size={17} aria-hidden="true" />Previous</button><button type="button" className="btn secondary" disabled={!data?.next || blocked} onClick={() => data?.next && update({ before: null, after: data.next, page: String(page + 1) }, true)}>{active === 'activity' && sort === 'newest' ? 'Load older' : 'Next'}<ChevronRight size={17} aria-hidden="true" /></button></div></nav>
   </div>;
