@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  callbackPath, config, connection, ContactError, contactInput, contactScope, cookieName, identity, matchSecret,
+  callbackPath, config, googleContactStatus, ContactError, contactInput, contactScope, cookieName, identity, matchSecret,
   pkceChallenge, randomValue, saveConnection, sign, singleContactWrite, stateCookie, syncContact, token, verify, type ContactRole,
 } from '../../../../lib/google-contacts-server';
 import { currentUser } from '../../../../lib/server/auth';
@@ -66,9 +66,10 @@ export async function GET(request: NextRequest, context: Context) {
   try { role = await session(request, settings); } catch { return response({ configured: false, reason: 'storage-unavailable' }, 503); }
   if (!action) {
     try {
-      const connected = role ? Boolean(await connection(settings)) : false;
-      const labelStatus = connected && role === 'owner' && settings.mongo ? { active: await labelConnection(settings), dailyScheduled: dailyScheduled() } : {};
-      return response({ configured: true, access: role ?? null, appAuth: databaseConfigured(), connected, ...labelStatus,
+      const includeLabel = role === 'owner' && settings.mongo && request.nextUrl.searchParams.get('labels') !== '0';
+      const status = role ? await googleContactStatus(settings, includeLabel) : { connected: false };
+      return response({ configured: true, access: role ?? null, appAuth: databaseConfigured(), ...status,
+        dailyScheduled: includeLabel && status.connected ? dailyScheduled() : undefined,
         account: role === 'owner' ? settings.account : undefined });
     } catch { return response({ configured: false, reason: 'storage-unavailable' }, 503); }
   }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ContactError, googleContactClient, marker, pkceChallenge, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
+import { activeContactLabel, ContactError, googleContactClient, googleContactScope, marker, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
 import { companionGoogleMode, contactFullName, contactNoteMaxLength, type Guest } from '../demo';
 import { parseIndianPhone } from '../indian-phone';
 import { CustomerModel, IntegrationModel } from './models';
@@ -8,7 +8,6 @@ const limit = 2000;
 const googleFields = 'metadata,names,phoneNumbers,biographies,clientData,memberships';
 const resourcePattern = /^people\/[\w-]+$/;
 const groupPattern = /^contactGroups\/[\w-]+$/;
-const scopeOf = (config: Config) => pkceChallenge(config.integrationKey + '|' + config.account);
 type Group = { resourceName: string; name: string; groupType: string; memberCount: number; memberResourceNames?: string[] };
 type Link = { scope: string; group: string; resource: string; fingerprint: string };
 type ContactFields = { name: string; middleName: string; surname: string; phone: string; contactNote: string; extra: { name: string; phone: string }[] };
@@ -48,12 +47,11 @@ function readPerson(person: GooglePerson): ContactFields | string {
 }
 
 const linkFor = (config: Config, group: string, resource: string, data: ContactFields, legacy = false): Link =>
-  ({ scope: scopeOf(config), group, resource, fingerprint: contactFingerprint(data, legacy) });
+  ({ scope: googleContactScope(config), group, resource, fingerprint: contactFingerprint(data, legacy) });
 
 export async function labelConnection(config: Config) {
   const record = await IntegrationModel.findById(config.integrationKey).select('labelScope labelGroup lastLabelSync').lean();
-  if (record?.labelScope !== scopeOf(config) || !record.labelGroup) return undefined;
-  return { group: record.labelGroup, lastSync: record.lastLabelSync };
+  return activeContactLabel(config, record);
 }
 
 export function requireCurrentGoogleContact(person: GooglePerson, link: Link, proposedMiddleName?: string) {
@@ -72,7 +70,7 @@ export function syncedGoogleLink(config: Config, group: string, person: GooglePe
 }
 
 export function checkLabelLink(config: Config, active: string | undefined, link: Link | undefined | null) {
-  if (link && (link.scope !== scopeOf(config) || link.group !== active)) {
+  if (link && (link.scope !== googleContactScope(config) || link.group !== active)) {
     throw new ContactError(409, 'This customer belongs to a different Google label or account. Review the selection in Settings.');
   }
 }
@@ -113,7 +111,7 @@ async function reviewLabel(config: Config, group: string) {
       if (row.person?.resourceName === row.requestedResourceName) people.set(row.requestedResourceName, row.person);
     }
   }
-  const scope = scopeOf(config);
+  const scope = googleContactScope(config);
   const candidates = resources.map(resource => {
     const person = people.get(resource);
     const markerId = person?.clientData?.find(item => item.key === marker)?.value;
@@ -171,7 +169,7 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
   const active = await labelConnection(config);
   const group = action === 'pull' ? active?.group : value?.group;
   if (typeof group !== 'string' || !groupPattern.test(group)) throw new ContactError(400, 'Choose a Google Contacts label first.');
-  const scope = scopeOf(config);
+  const scope = googleContactScope(config);
   const reviewed = await reviewLabel(config, group);
   const { entries, label, customers } = reviewed;
   const ready = entries.filter(entry => entry.row.status === 'ready');

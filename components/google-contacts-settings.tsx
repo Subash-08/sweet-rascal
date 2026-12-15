@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Smartphone } from 'lucide-react';
 import { Field } from './ui';
 
@@ -110,17 +110,33 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
   </section>;
 }
 
-export function GoogleContactsAccess({ ownerView, manageLabels = false }: { ownerView: boolean; manageLabels?: boolean }) {
+export function GoogleContactsAccess({ ownerView, manageLabels = false, loadWhenVisible = false }: {
+  ownerView: boolean; manageLabels?: boolean; loadWhenVisible?: boolean;
+}) {
   const [status, setStatus] = useState<Status>();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const panel = useRef<HTMLElement>(null);
   async function refresh() {
-    const result = await fetch(endpoint, { cache: 'no-store' });
+    const result = await fetch(endpoint + (manageLabels ? '' : '?labels=0'), { cache: 'no-store' });
     setStatus(await result.json());
   }
   useEffect(() => {
-    refresh().catch(() => setStatus({ configured: false }));
+    const load = () => { void refresh().catch(() => setStatus({ configured: false })); };
+    if (!loadWhenVisible || !panel.current || typeof IntersectionObserver === 'undefined') {
+      load();
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      load();
+    });
+    observer.observe(panel.current);
+    return () => observer.disconnect();
+  }, [loadWhenVisible, manageLabels, ownerView]);
+  useEffect(() => {
     const url = new URL(location.href);
     const result = url.searchParams.get('contactConnection');
     if (!ownerView || !result) return;
@@ -141,7 +157,7 @@ export function GoogleContactsAccess({ ownerView, manageLabels = false }: { owne
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not connect. Try again.'); }
     finally { setBusy(false); }
   }
-  return <section className="panel settings-panel section-spacing">
+  return <section className="panel settings-panel section-spacing" ref={panel}>
     <div className="section-head"><h2><Smartphone size={17} aria-hidden="true" /> Google Contacts</h2></div>
     {!status ? <p className="hint">Checking contact sync…</p> : !status.configured ? <p className="hint">{
       status.reason === 'storage' ? 'Google Contacts needs persistent storage on this deployment.' :

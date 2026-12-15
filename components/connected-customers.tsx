@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { contactFullName, rupees, shortDate, type Guest } from '../lib/demo';
@@ -65,7 +65,7 @@ function CustomerPagination({ data, page, change }: { data: CustomerPage; page: 
   </nav>;
 }
 
-export function ConnectedCustomers({ refresh, add, select, canExport }: { refresh: number; add: () => void; select: (guest: Guest) => void; canExport: boolean }) {
+export function ConnectedCustomers({ refresh, add, select, canExport, footer }: { refresh: number; add: () => void; select: (guest: Guest) => void; canExport: boolean; footer?: ReactNode }) {
   const params = useSearchParams();
   const query = params.get('q')?.slice(0, 80) ?? '';
   const trimmed = query.trim();
@@ -146,5 +146,6 @@ export function ConnectedCustomers({ refresh, add, select, canExport }: { refres
       </div>
       {data && data.pageCount > 0 && <CustomerPagination data={data} page={page} change={value => navigate(query, value)} />}
     </section>
+    {result && footer}
   </>;
 }

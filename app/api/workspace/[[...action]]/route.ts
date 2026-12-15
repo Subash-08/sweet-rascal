@@ -147,11 +147,12 @@ export async function GET(request: NextRequest, context: Context) {
         const pageSize = 10;
         const count = CustomerModel.countDocuments(filter);
         if (!query) count.hint({ _id: 1 });
-        const total = await count.maxTimeMS(5000);
+        const readPage = (page: number) => CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
+          .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean().exec();
+        const [total, firstPage] = await Promise.all([count.maxTimeMS(5000).exec(), requested === 1 ? readPage(1) : undefined]);
         const pageCount = Math.ceil(total / pageSize);
         const page = Math.min(requested, pageCount || 1);
-        const customers = total ? await CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
-          .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean() : [];
+        const customers = total ? firstPage ?? await readPage(page) : [];
         return json({ items: customers.map(value => customerDto(value, false, true)), total, page, pageCount, pageSize });
       }
       const cursor = request.nextUrl.searchParams.get('cursor');

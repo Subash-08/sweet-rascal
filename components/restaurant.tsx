@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode, type SetStateAction, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useTransition, type ReactNode, type SetStateAction, type MouseEvent } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -42,6 +42,8 @@ const icons = {
   Customers: Users, Menu: Utensils, Reports: BarChart3, 'Staff & access': ShieldCheck, Settings: Settings2, 'My profile': UserRound, 'Room guest food': BedDouble,
 };
 const quickPages = ['Dining tables', 'Orders', 'Billing desk', 'Bills'] as const;
+const slowerRefreshPages: readonly Page[] = ['Customers', 'Settings', 'My profile', 'Staff & access'];
+const shouldPrefetch = (page: Page) => quickPages.some(item => item === page);
 type Detail = { kind: 'order'; order: Visit } | { kind: 'bill' | 'guest'; id: string };
 const activeOrder = (order: Visit) => ['Draft', 'Open', 'Upcoming'].includes(order.status);
 const localTime = () => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(new Date());
@@ -52,6 +54,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const page = pageAtPath(pathname);
+  const slowerRefresh = slowerRefreshPages.includes(page);
+  const previousSlowerRefresh = useRef(slowerRefresh);
+  const [navigationPending, startNavigation] = useTransition();
   const previousPath = useRef(pathname);
   const previousHref = useRef(pathname + '?' + searchParams.toString());
   const internalNavigation = useRef(false);
@@ -108,6 +113,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   useEffect(() => () => { historyRequest.current?.abort(); }, [locationKey]);
   useEffect(() => {
     if (!connected) return;
+    const returningToService = previousSlowerRefresh.current && !slowerRefresh;
+    previousSlowerRefresh.current = slowerRefresh;
+    const interval = slowerRefresh ? 30_000 : 10_000;
     let disposed = false;
     let pending = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -118,7 +126,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       if (pending) return;
       clearTimeout(timer);
       if (document.hidden || !navigator.onLine) return;
-      let delay = 10_000;
+      let delay = interval;
       pending = true;
       const startedAt = mutationVersion.current;
       try {
@@ -139,7 +147,8 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       }
     }
 
-    timer = setTimeout(syncOperations, 10_000);
+    if (returningToService) void syncOperations();
+    else timer = setTimeout(syncOperations, interval);
     document.addEventListener('visibilitychange', syncOperations);
     window.addEventListener('focus', syncOperations);
     window.addEventListener('online', syncOperations);
@@ -150,7 +159,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       window.removeEventListener('focus', syncOperations);
       window.removeEventListener('online', syncOperations);
     };
-  }, [connected]);
+  }, [connected, slowerRefresh]);
 
   async function requestMutation(path: string, payload: object) {
     if (mutationLock.current) throw new Error('Please wait for the current save to finish.');
@@ -318,7 +327,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     if (!allowed.includes(next)) return;
     historyRequest.current?.abort();
     internalNavigation.current = pathname !== pagePaths[next] || Boolean(billingOrderId);
-    router.push(pagePaths[next]);
+    startNavigation(() => router.push(pagePaths[next]));
     setDetail(undefined); setDrawer(false); setSearch(false);
     editorChanged.current = false;
     window.scrollTo({ top: 0 });
@@ -326,6 +335,11 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   function navigateLink(event: MouseEvent<HTMLAnchorElement>, next: Page) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault(); protectNavigation(() => go(next));
+  }
+  function prefetchOnIntent(next: Page) {
+    if (process.env.NODE_ENV !== 'production' || !allowed.includes(next) || next === page || shouldPrefetch(next)) return;
+    router.prefetch(pagePaths[next]);
+    if (next === 'Room guest food') void import('./room-guest-food').catch(() => {});
   }
   async function refreshWorkspace() {
     if (!connected || mutationLock.current) return;
@@ -762,14 +776,15 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     case 'Activity': body = connected ? <ConnectedHistory resource="activity" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Activity data={data} />; break;
     case 'Bills': body = connected ? <ConnectedHistory resource="bills" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <><Title title="Bills" subtitle={'Find, reprint and share issued restaurant bills.'} /><BillList bills={data.bills} refunds={data.refunds} view={viewBill} /></>; break;
     case 'Payments': body = connected ? <ConnectedHistory resource="payments" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Payments data={data} view={viewBill} />; break;
-    case 'Customers': body = <>{connected && !guest ? <ConnectedCustomers refresh={customerRefresh} canExport={role === 'Owner'} add={() => setGuestEditor({})} select={value => { rememberCustomer(value); selectGuest(value); }} /> :
+    case 'Customers': body = <>{connected && !guest ? <ConnectedCustomers refresh={customerRefresh} canExport={role === 'Owner'} add={() => setGuestEditor({})} select={value => { rememberCustomer(value); selectGuest(value); }}
+      footer={<GoogleContactsAccess ownerView={role === 'Owner'} loadWhenVisible />} /> :
       <Customers data={data} role={role} selected={guest} select={selectGuest} edit={value => void editGuest(value.id)}
         add={() => setGuestEditor({})} viewBill={viewBill} retry={syncGuest}
         previousBills={connected && guest ? <ConnectedCustomerBills key={guest.id} customerId={guest.id} onBill={viewBillId} /> : undefined} viewHistory={connected ? customer => {
         const today = serviceDay();
         router.push('/bills?' + new URLSearchParams({ customer: customer.id, from: role === 'Staff' ? today : today.slice(0, 8) + '01', to: today }));
         setDetail(undefined);
-      } : undefined} />}{!guest && <GoogleContactsAccess ownerView={role === 'Owner'} />}</>; break;
+      } : undefined} />}{!connected && !guest && <GoogleContactsAccess ownerView={role === 'Owner'} />}</>; break;
     case 'Menu': body = <Menu data={data} role={role} update={updateCatalog} notify={setMessage} />; break;
     case 'Reports': body = connected ? <ConnectedHistory resource="sales" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Reports data={data} viewBill={viewBill} openOrder={order => openOrder(order, true)} />; break;
     case 'Staff & access': body = connected ? <ConnectedTeam currentId={connected.user.id} /> : <StaffAccess data={data} update={update} notify={setMessage} />; break;
@@ -806,16 +821,16 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       {drawer ? <div className="more-sheet-head"><span aria-hidden="true" /><h2 id="workspace-more-title">More</h2><p>Sweet Rascal · {role} workspace</p></div> :
         <button className="brand-button" onClick={() => protectNavigation(() => go('Overview'))} aria-label="Sweet Rascal overview"><Brand /></button>}
       <nav aria-label="Main navigation">{navigation.map(group => <div className="nav-group" key={group.label}>
-        <p>{group.label}</p>{group.pages.filter(item => allowed.includes(item) && (!drawer || !quickPages.some(quick => quick === item))).map(item => { const Icon = icons[item]; return <Link prefetch={false} href={pagePaths[item]} key={item} className={page === item ? 'nav-active' : ''} aria-current={page === item ? 'page' : undefined} onClick={event => navigateLink(event, item)}><Icon size={18} aria-hidden="true" />{item === 'Menu' ? 'Food & pricing' : item}</Link>; })}
+        <p>{group.label}</p>{group.pages.filter(item => allowed.includes(item) && (!drawer || !shouldPrefetch(item))).map(item => { const Icon = icons[item]; return <Link prefetch={shouldPrefetch(item) ? null : false} href={pagePaths[item]} key={item} className={page === item ? 'nav-active' : ''} aria-current={page === item ? 'page' : undefined} onPointerEnter={() => prefetchOnIntent(item)} onFocus={() => prefetchOnIntent(item)} onClick={event => navigateLink(event, item)}><Icon size={18} aria-hidden="true" />{item === 'Menu' ? 'Food & pricing' : item}</Link>; })}
       </div>)}</nav>
     </aside>
     <div className="workspace-body" inert={drawer}>
       <header className="topbar"><div className="breadcrumb"><button className="mobile-brand" aria-label="Sweet Rascal overview" onClick={() => protectNavigation(() => go('Overview'))}><HeartMark width={23} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{page === 'Menu' ? 'Food & pricing' : page}</strong></div>
         <div className="top-actions">{connected && <button className="icon-button" disabled={saving} aria-label="Refresh restaurant data" onClick={() => protectNavigation(() => { void refreshWorkspace(); })}><RefreshCw size={18} aria-hidden="true" /></button>}{!connected && actors.length > 1 && <select className="actor-select" aria-label="Staff member" value={currentActor?.id} onChange={e => setActorId(e.target.value)}>{actors.map(staff => <option value={staff.id} key={staff.id}>{staff.name}</option>)}</select>}<button className="icon-button top-search" onClick={() => { setSearch(true); setQuery(''); }} aria-label="Search workspace"><Search size={19} /></button>{connected ? <span className="badge gray">{role}</span> : <label className="role-switch"><ShieldCheck size={16} /><span>Preview as</span><select value={role} aria-label="Preview as role" onChange={event => { const next = event.target.value as Role; protectNavigation(() => switchRole(next)); }}>{roles.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={14} aria-hidden="true" /></label>}<Link href={pagePaths['My profile']} className="icon-button header-profile" aria-current={page === 'My profile' ? 'page' : undefined} aria-label={`My profile, ${userName}, ${role}`} title="My profile" onClick={event => navigateLink(event, 'My profile')}><span className="avatar" aria-hidden="true">{initials}</span></Link></div>
       </header>
-      <main className="main-content" id="main" tabIndex={-1}>{!connected && <p className="workspace-stage" role="status">Demo workspace · Sample data is saved in this browser only. Configure MongoDB to use shared restaurant data.</p>}{saving && <p className="workspace-stage" role="status">Saving to restaurant database…</p>}<WorkspaceContentContext.Provider value={allowed.includes(page) ? body : <Empty title="This page is restricted" />}>{children}</WorkspaceContentContext.Provider></main>
+      <main className="main-content" id="main" tabIndex={-1}>{!connected && <p className="workspace-stage" role="status">Demo workspace · Sample data is saved in this browser only. Configure MongoDB to use shared restaurant data.</p>}{saving && <p className="workspace-stage" role="status">Saving to restaurant database…</p>}{navigationPending && <p className="workspace-stage" role="status">Opening page…</p>}<WorkspaceContentContext.Provider value={allowed.includes(page) ? body : <Empty title="This page is restricted" />}>{children}</WorkspaceContentContext.Provider></main>
       <nav className="mobile-nav" aria-label="Quick navigation">
-        {quickPages.map(item => { const Icon = icons[item]; return <Link prefetch={false} href={pagePaths[item]} key={item} aria-current={page === item ? 'page' : undefined} onClick={event => navigateLink(event, item)}><Icon size={20} aria-hidden="true" />{item === 'Dining tables' ? 'Tables' : item === 'Billing desk' ? 'Billing' : item}</Link>; })}
+        {quickPages.map(item => { const Icon = icons[item]; return <Link href={pagePaths[item]} key={item} aria-current={page === item ? 'page' : undefined} onClick={event => navigateLink(event, item)}><Icon size={20} aria-hidden="true" />{item === 'Dining tables' ? 'Tables' : item === 'Billing desk' ? 'Billing' : item}</Link>; })}
         <button ref={moreButton} onClick={() => setDrawer(!drawer)} aria-haspopup="dialog" aria-expanded={drawer} aria-controls="workspace-sidebar"><Ellipsis size={20} aria-hidden="true" /> More</button>
       </nav>
     </div>

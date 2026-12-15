@@ -46,14 +46,19 @@ function canRead(row: { status?: string | null; occupied?: boolean | null; room?
 }
 
 export async function readRoomFood(user: WorkspaceUser, id?: string) {
-  const query = { room: { $exists: true }, status: { $ne: 'Cancelled' }, ...(id ? { _id: id } : {}) };
-  const [open, recent] = await Promise.all([
-    OrderModel.find({ ...query, $or: [{ status: 'Open' }, { occupied: true }] }).select('room status occupied revision').lean(),
-    OrderModel.find({ ...query, status: 'Billed', ...(user.role === 'Staff' ? { 'room.bill.date': serviceDay() } : {}) }).select('room status occupied revision').sort({ 'room.bill.date': -1, updatedAt: -1 }).limit(50).lean(),
-  ]);
-  const rows = [...new Map([...open, ...recent].map(row => [row._id, row])).values()].filter(row => canRead(row, user));
-  const invoices = await InvoiceModel.find({ orderId: { $in: rows.filter(row => row.status === 'Billed').map(row => row._id) } })
-    .select('orderId payload correctedPayload').lean();
+  const query = { room: { $exists: true }, status: { $ne: 'Cancelled' } };
+  const active = [{ status: 'Open' }, { occupied: true }];
+  const billed = { status: 'Billed', ...(user.role === 'Staff' ? { 'room.bill.date': serviceDay() } : {}) };
+  const fields = 'room status occupied revision';
+  const accountsByState = id
+    ? [await OrderModel.find({ ...query, _id: id, $or: [...active, billed] }).select(fields).limit(1).lean()]
+    : await Promise.all([
+      OrderModel.find({ ...query, $or: active }).select(fields).lean(),
+      OrderModel.find({ ...query, ...billed }).select(fields).sort({ 'room.bill.date': -1, updatedAt: -1 }).limit(50).lean(),
+    ]);
+  const rows = [...new Map(accountsByState.flat().map(row => [row._id, row])).values()].filter(row => canRead(row, user));
+  const billedIds = rows.filter(row => row.status === 'Billed').map(row => row._id);
+  const invoices = billedIds.length ? await InvoiceModel.find({ orderId: { $in: billedIds } }).select('orderId payload correctedPayload').lean() : [];
   const bills = new Map(invoices.map(row => [row.orderId, (row.correctedPayload ?? row.payload) as Bill]));
   const accounts = rows.map(row => {
     const account = row.room as RoomFoodAccount;

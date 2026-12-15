@@ -70,13 +70,7 @@ async function redisCommand<T>(redis: NonNullable<Config['redis']>, command: (st
   } catch { /* Keep storage credentials and provider errors on the server. */ }
   throw new ContactError(503, 'Google Contacts storage is unavailable. Try again.');
 }
-export async function connection(c: Config) {
-  if (c.mongo) await connectDatabase();
-  const stored = c.mongo
-    ? (await IntegrationModel.findById(c.integrationKey).lean())?.encrypted
-    : c.redis
-    ? await redisCommand<string | null>(c.redis, ['GET', c.redis.key])
-    : await readFile(c.tokenFile, 'utf8').catch(() => null);
+function decodeConnection(c: Config, stored?: string | null): Connection | null {
   if (!stored) return null;
   try {
     const [iv, tag, bytes] = stored.split('.');
@@ -85,6 +79,30 @@ export async function connection(c: Config) {
     const value = JSON.parse(Buffer.concat([decrypt.update(Buffer.from(bytes, 'base64url')), decrypt.final()]).toString()) as Connection;
     return value.account === c.account && value.clientId === c.clientId && value.refresh ? value : null;
   } catch { return null; }
+}
+export async function connection(c: Config) {
+  if (c.mongo) await connectDatabase();
+  const stored = c.mongo
+    ? (await IntegrationModel.findById(c.integrationKey).select('encrypted').lean())?.encrypted
+    : c.redis
+    ? await redisCommand<string | null>(c.redis, ['GET', c.redis.key])
+    : await readFile(c.tokenFile, 'utf8').catch(() => null);
+  return decodeConnection(c, stored);
+}
+
+export const googleContactScope = (c: Config) => pkceChallenge(c.integrationKey + '|' + c.account);
+
+export function activeContactLabel(c: Config, record?: { labelScope?: string | null; labelGroup?: string | null; lastLabelSync?: string | null } | null) {
+  if (record?.labelScope !== googleContactScope(c) || !record.labelGroup) return undefined;
+  return { group: record.labelGroup, lastSync: record.lastLabelSync ?? undefined };
+}
+
+export async function googleContactStatus(c: Config, includeLabel: boolean) {
+  if (!includeLabel || !c.mongo) return { connected: Boolean(await connection(c)) };
+  await connectDatabase();
+  const record = await IntegrationModel.findById(c.integrationKey).select('encrypted labelScope labelGroup lastLabelSync').lean();
+  const connected = Boolean(decodeConnection(c, record?.encrypted));
+  return { connected, active: connected ? activeContactLabel(c, record) : undefined };
 }
 export async function saveConnection(c: Config, refresh: string) {
   const iv = randomBytes(12);

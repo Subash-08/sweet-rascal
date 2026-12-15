@@ -143,8 +143,10 @@ export async function loadOperations(user: WorkspaceUser, syncVersion?: string) 
   const occupiedBills = occupiedIds.length ? await InvoiceModel.find({ orderId: { $in: occupiedIds } }).select('payload correctedPayload').lean() : [];
   const bills = [...new Map([...recent, ...occupiedBills].map(row => { const bill = (row.correctedPayload ?? row.payload) as Bill; return [bill.id, bill] as const; })).values()];
   const recentOrderIds = bills.map(bill => bill.order.id).filter(id => !orders.some(row => (row.payload as Visit).id === id));
-  const recentOrders = recentOrderIds.length ? await OrderModel.find({ _id: { $in: recentOrderIds } }).select('payload').lean() : [];
-  const refunds = bills.length ? await RefundModel.find({ billId: { $in: bills.map(bill => bill.id) } }).select('payload').lean() : [];
+  const [recentOrders, refunds] = await Promise.all([
+    recentOrderIds.length ? OrderModel.find({ _id: { $in: recentOrderIds } }).select('payload').lean() : [],
+    bills.length ? RefundModel.find({ billId: { $in: bills.map(bill => bill.id) } }).select('payload').lean() : [],
+  ]);
   return { ...menu, syncVersion, orders: [...orders, ...recentOrders].map(row => row.payload), bills: bills.map(bill => visibleBill(bill, user.role)),
     refunds: refunds.map(row => row.payload),
     staff: staff.map(row => ({ id: row._id, name: row.name, role: row.role, active: row.active })) };
