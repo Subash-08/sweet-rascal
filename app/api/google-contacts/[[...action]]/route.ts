@@ -149,6 +149,7 @@ export async function POST(request: NextRequest, context: Context) {
         if (typeof id !== 'string') return response({ message: 'Choose a saved customer.' }, 400);
         const customer = await CustomerModel.findById(id).lean();
         if (!customer) return response({ message: 'Save this customer before syncing.' }, 404);
+        if (customer.archivedAt) return response({ message: 'Restore this customer in Sweet Rascal before syncing.' }, 409);
         const business = await BusinessModel.findById('restaurant').lean();
         if (!business?.contactSync) return response({ message: 'Automatic contact sync is off in Settings.' }, 409);
         const contacts = googleContactsForGuest({ ...customer, id: customer._id });
@@ -158,6 +159,9 @@ export async function POST(request: NextRequest, context: Context) {
           const phones = validated.flatMap(contact => [contact.phone, ...contact.additionalPhones.map(person => person.phone)]);
           if (new Set(phones).size !== phones.length) throw new ContactError(409, 'A phone number can only be synced once per customer.');
           const confirmedAt = await singleContactWrite(settings, async () => {
+            if (!await CustomerModel.exists({ _id: id, revision: customer.revision, archivedAt: null })) {
+              throw new ContactError(409, 'This customer changed. Reopen the record before syncing.');
+            }
             const active = await labelConnection(settings);
             checkLabelLink(settings, active?.group, customer.googleLink);
             let googleLink = customer.googleLink ?? undefined;

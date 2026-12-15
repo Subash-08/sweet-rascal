@@ -12,7 +12,7 @@ import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Wall
 import { HeartMark } from './heart-mark';
 import { BedDouble } from 'lucide-react';
 import { CustomerSearch } from './customer-search';
-import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, mealSessionAt, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
+import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, contactFullName, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, mealSessionAt, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
 import { Brand, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { Checkout, OrderEditor } from './billing';
 import { BillPreview, InvoiceBackPrint } from './invoice';
@@ -70,6 +70,8 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const [detail, setDetail] = useState<Detail>();
   const [guestEditor, setGuestEditor] = useState<{ guest?: Guest; inOrder?: boolean; linkBilled?: boolean }>();
   const [customerLink, setCustomerLink] = useState<{ order: Visit; guest?: Guest }>();
+  const [customerArchive, setCustomerArchive] = useState<Guest>();
+  const customerArchivePending = useRef(false);
   const [checkout, setCheckout] = useState<Visit>();
   const [departure, setDeparture] = useState<Visit>();
   const [confirmation, setConfirmation] = useState<'void' | 'cancel' | 'leave'>();
@@ -753,6 +755,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       const guest: Guest | undefined = connected ? (await workspaceRequest('customers/' + encodeURIComponent(guestId))).customer
         : database.guests.find(item => item.id === guestId);
       if (!guest || location !== historyLocation.current) return;
+      if (guest.archivedAt) { setMessage('This customer is archived. Restore the customer from Customers before editing.'); return; }
       rememberCustomer(guest);
       setGuestEditor({ guest, inOrder });
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load customer.'); }
@@ -807,9 +810,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     case 'Activity': body = connected ? <ConnectedHistory resource="activity" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Activity data={data} />; break;
     case 'Bills': body = connected ? <ConnectedHistory resource="bills" role={role} billingAccess={billingAccess} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <><Title title="Bills" subtitle={'Find and reprint issued restaurant bills.'} /><BillList bills={data.bills} refunds={data.refunds} view={viewBill} /></>; break;
     case 'Payments': body = connected ? <ConnectedHistory resource="payments" role={role} billingAccess={billingAccess} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Payments data={data} view={viewBill} />; break;
-    case 'Customers': body = <>{connected && !guest ? <ConnectedCustomers refresh={customerRefresh} canExport={role === 'Owner'} add={() => setGuestEditor({})} select={value => { rememberCustomer(value); selectGuest(value); }}
+    case 'Customers': body = <>{connected && !guest ? <ConnectedCustomers refresh={customerRefresh} canExport={role === 'Owner'} archive={role === 'Owner' ? setCustomerArchive : undefined} add={() => setGuestEditor({})} select={value => { rememberCustomer(value); selectGuest(value); }}
       footer={<GoogleContactsAccess ownerView={role === 'Owner'} loadWhenVisible />} /> :
-      <Customers data={data} role={role} selected={guest} select={selectGuest} edit={value => void editGuest(value.id)}
+      <Customers data={data} role={role} selected={guest} select={selectGuest} edit={value => void editGuest(value.id)} archive={connected && role === 'Owner' ? setCustomerArchive : undefined}
         add={() => setGuestEditor({})} viewBill={viewBill} retry={syncGuest}
         previousBills={connected && guest ? <ConnectedCustomerBills key={guest.id} customerId={guest.id} onBill={viewBillId} /> : undefined} viewHistory={connected ? customer => {
         const today = serviceDay();
@@ -819,16 +822,28 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     case 'Menu': body = <Menu data={data} role={role} update={updateCatalog} notify={setMessage} />; break;
     case 'Reports': body = connected ? <ConnectedHistory resource="sales" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Reports data={data} viewBill={viewBill} openOrder={order => openOrder(order, true)} />; break;
     case 'Staff & access': body = connected ? <ConnectedTeam current={connected.user} /> : <StaffAccess data={data} update={update} notify={setMessage} />; break;
-    case 'Settings': body = <>{role === 'Owner' ? <><Settings business={data.business} update={update} notify={setMessage} persist={connected ? async business => {
-      const result = await workspaceRequest('business', { method: 'POST', body: JSON.stringify({ ...business, revision: business.revision ?? 0 }) });
-      return result.business;
-    } : undefined} /><InvoiceBackPrint /><GoogleContactsAccess ownerView manageLabels /></> : <Title title="Settings" subtitle="Manage this device and your session." />}
-      <section className="panel settings-panel account-settings" aria-labelledby="account-actions-title">
+    case 'Settings': {
+      const device = <section className="panel settings-panel account-settings" aria-labelledby="account-actions-title">
         <h2 id="account-actions-title">Device and session</h2>
-        <div className="title-actions"><InstallApp {...appInstallation} />
-        </div>
-      </section>
-    </>; break;
+        <div className="title-actions"><InstallApp {...appInstallation} /></div>
+      </section>;
+      const ownerSettings = role === 'Owner';
+      body = <>
+        <Title title="Settings" subtitle={ownerSettings ? 'Manage restaurant details, A4 printing and contact sync.' : 'Manage this device and your session.'} />
+        {ownerSettings ? <div className="settings-layout">
+          <Settings business={data.business} update={update} notify={setMessage} persist={connected ? async business => {
+            const result = await workspaceRequest('business', { method: 'POST', body: JSON.stringify({ ...business, revision: business.revision ?? 0 }) });
+            return result.business;
+          } : undefined} />
+          <div className="settings-tools">
+            <InvoiceBackPrint />
+            <GoogleContactsAccess ownerView manageLabels />
+            {device}
+          </div>
+        </div> : device}
+      </>;
+      break;
+    }
     case 'My profile': body = <><Title title="My profile" subtitle="Manage your display name and see your current role." /><form className="panel settings-panel" key={role} onSubmit={async event => {
       event.preventDefault();
       const name = String(new FormData(event.currentTarget).get('name') ?? '').trim();
@@ -901,6 +916,22 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       </div>
     </Dialog>}
     {guestEditor && <GuestEditor guest={guestEditor.guest} guests={database.guests} role={role} sync={database.business.contactSync} save={saveGuest} close={() => setGuestEditor(undefined)} />}
+    {customerArchive && <Dialog title={customerArchive.archivedAt ? 'Restore customer?' : 'Archive customer?'} description={contactFullName(customerArchive)}
+      close={() => { if (!customerArchivePending.current) setCustomerArchive(undefined); }}>
+      <Form close={() => { if (!customerArchivePending.current) setCustomerArchive(undefined); }} label={customerArchive.archivedAt ? 'Restore customer' : 'Archive customer'} onSave={async () => {
+        const archived = !customerArchive.archivedAt;
+        customerArchivePending.current = true;
+        try {
+          const { customer } = await workspaceRequest('customer-archive', { method: 'POST', body: JSON.stringify({ id: customerArchive.id, archived, revision: customerArchive.revision ?? 0 }) });
+          rememberCustomer(customer);
+          setCustomerRefresh(value => value + 1);
+          setCustomerArchive(undefined);
+          setMessage(archived ? 'Customer archived in Sweet Rascal.' : 'Customer restored.');
+        } finally { customerArchivePending.current = false; }
+      }}>
+        <p className="wide">{customerArchive.archivedAt ? 'The customer will appear in the active list and can be selected for new orders again.' : 'This hides the customer from the active list and new orders. Linked bills and the Google contact stay intact.'}</p>
+      </Form>
+    </Dialog>}
     {customerLink && !guestEditor && <Dialog title="Link customer to billed order" description={customerLink.order.id} close={() => { if (!saving) setCustomerLink(undefined); }}>
       <p>This adds the visit to the customer’s history. The issued invoice keeps its original details and amounts. Confirm the customer before linking. This link can only be made once.</p>
       <Form label="Link customer" close={() => setCustomerLink(undefined)} onSave={async () => {

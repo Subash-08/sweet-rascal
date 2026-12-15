@@ -38,6 +38,7 @@ const customerSchema = new Schema({
   assigned: { type: String, enum: ['Owner', 'Staff'], required: true },
   sync: { type: String, enum: ['Synced', 'Sync pending', 'No phone'], required: true },
   syncConfirmedAt: String, syncIssue: String,
+  archivedAt: Date,
   googleLink: { type: new Schema({
     scope: { type: String, required: true }, group: { type: String, required: true },
     resource: { type: String, required: true }, fingerprint: { type: String, required: true },

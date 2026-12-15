@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Plus, RefreshCw, Search } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
-import { contactFullName, rupees, shortDate, type Guest } from '../lib/demo';
+import { contactFullName, customerPageSizes, defaultCustomerPageSize, rupees, shortDate, type Guest } from '../lib/demo';
 import { displayPhone } from '../lib/phone';
 import type { HistoryRow } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
-import { DataTable, Empty, Title } from './ui';
+import { clickItem, DataTable, Empty, Title } from './ui';
 import { Status } from './overview';
 import { TicketCard } from './ticket-card';
 import { WorkspaceSkeleton } from './workspace-skeleton';
@@ -66,39 +66,49 @@ function CustomerPagination({ data, page, change }: { data: CustomerPage; page: 
   </nav>;
 }
 
-export function ConnectedCustomers({ refresh, add, select, canExport, footer }: { refresh: number; add: () => void; select: (guest: Guest) => void; canExport: boolean; footer?: ReactNode }) {
+export function ConnectedCustomers({ refresh, add, select, canExport, archive, footer }: {
+  refresh: number; add: () => void; select: (guest: Guest) => void; canExport: boolean; archive?: (guest: Guest) => void; footer?: ReactNode;
+}) {
   const params = useSearchParams();
   const query = params.get('q')?.slice(0, 80) ?? '';
   const trimmed = query.trim();
+  const archived = Boolean(archive && params.get('archived') === '1');
   const pageInput = params.get('page') ?? '1';
   const requested = /^\d+$/.test(pageInput) && Number.isSafeInteger(Number(pageInput)) && Number(pageInput) > 0 ? Number(pageInput) : 1;
+  const wantedSize = Number(params.get('pageSize'));
+  const pageSize = customerPageSizes.includes(wantedSize) ? wantedSize : defaultCustomerPageSize;
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ key: string; error?: string }>();
-  const [last, setLast] = useState<{ query: string; data: CustomerPage }>();
+  const [last, setLast] = useState<{ filter: string; data: CustomerPage }>();
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState<string>();
   const openRequest = useRef(0);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
-  const key = JSON.stringify([trimmed, requested, refresh, retry]);
+  const filter = new URLSearchParams({ q: trimmed, pageSize: String(pageSize), ...(archived && { archived: '1' }) }).toString();
+  const request = 'customers?' + filter + '&page=' + requested;
+  const delay = trimmed && requested === 1 ? 250 : 0;
+  const key = JSON.stringify([request, refresh, retry]);
   const loading = result?.key !== key;
   const error = loading ? undefined : result.error;
-  const data = last?.query === trimmed ? last.data : undefined;
+  const data = last?.filter === filter ? last.data : undefined;
   const page = loading && data ? Math.min(requested, data.pageCount || 1) : data?.page ?? requested;
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
-      workspaceRequest('customers?' + new URLSearchParams({ q: trimmed, page: String(requested) }))
-        .then((data: CustomerPage) => { if (active) { setLast({ query: trimmed, data }); setResult({ key }); } })
+      workspaceRequest(request)
+        .then((data: CustomerPage) => { if (active) { setLast({ filter, data }); setResult({ key }); } })
         .catch(error => { if (active) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
-    }, trimmed && requested === 1 ? 250 : 0);
+    }, delay);
     return () => { active = false; clearTimeout(timer); };
-  }, [trimmed, requested, key]);
+  }, [request, filter, delay, key]);
   useEffect(() => () => { openRequest.current += 1; }, []);
-  function navigate(nextQuery: string, nextPage: number, replace = false) {
+  function navigate(nextQuery: string, nextPage: number, replace = false, showArchived = archived, size = pageSize) {
     const url = new URL(window.location.href);
     if (nextQuery) url.searchParams.set('q', nextQuery); else url.searchParams.delete('q');
     if (nextPage > 1) url.searchParams.set('page', String(nextPage)); else url.searchParams.delete('page');
+    if (showArchived) url.searchParams.set('archived', '1'); else url.searchParams.delete('archived');
+    if (size !== defaultCustomerPageSize) url.searchParams.set('pageSize', String(size)); else url.searchParams.delete('pageSize');
     setOpenError('');
     if (replace) window.history.replaceState(null, '', url); else window.history.pushState(null, '', url);
   }
@@ -116,16 +126,25 @@ export function ConnectedCustomers({ refresh, add, select, canExport, footer }: 
   }
   async function download(format: 'xlsx' | 'csv') {
     setExporting(true); setExportError('');
-    try { await downloadWorkspaceFile('customer-export?' + new URLSearchParams({ q: trimmed, format }), 'Sweet-Rascal-customers.' + format); }
+    try { await downloadWorkspaceFile('customer-export?' + new URLSearchParams({ q: trimmed, format, ...(archived && { archived: '1' }) }), 'Sweet-Rascal-' + (archived ? 'archived-' : '') + 'customers.' + format); }
     catch (error) { setExportError(error instanceof Error ? error.message : 'Could not export customers.'); }
     finally { setExporting(false); }
   }
   return <>
     <Title title="Customers" subtitle="Find guests by name or mobile number." action={<button className="btn primary" onClick={add}><Plus size={17} aria-hidden="true" /> Add customer</button>} />
     <section className="panel customer-directory">
+      {archive && <div className="chips" role="group" aria-label="Customer status">
+        <button type="button" className={!archived ? 'active' : ''} aria-pressed={!archived} onClick={() => navigate(query, 1, false, false)}>Active</button>
+        <button type="button" className={archived ? 'active' : ''} aria-pressed={archived} onClick={() => navigate(query, 1, false, true)}>Archived</button>
+      </div>}
       <div className="customer-directory-toolbar">
       <label className="search"><Search size={17} aria-hidden="true" /><input type="search" name="q" aria-label="Search customers by name or mobile"
         autoComplete="off" maxLength={80} placeholder="Search name or mobile…" value={query} onChange={event => navigate(event.target.value, 1, true)} /></label>
+      <label className="customer-size-filter">Customers per page
+        <select value={pageSize} onChange={event => navigate(query, 1, false, archived, Number(event.target.value))}>
+          {customerPageSizes.map(size => <option key={size}>{size}</option>)}
+        </select>
+      </label>
       {canExport && <div className="title-actions">
         <button className="btn secondary" disabled={exporting} onClick={() => void download('xlsx')}>Download customers (Excel)</button>
         <button className="btn secondary" disabled={exporting} onClick={() => void download('csv')}>Download CSV</button>
@@ -137,13 +156,17 @@ export function ConnectedCustomers({ refresh, add, select, canExport, footer }: 
         `Showing ${(data.page - 1) * data.pageSize + 1}–${(data.page - 1) * data.pageSize + data.items.length} of ${data.total} ${trimmed ? 'matching ' : ''}${data.total === 1 ? 'customer' : 'customers'}` : '0 customers found'}</p>
       <div aria-busy={loading}>
       {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div> :
-        loading ? <WorkspaceSkeleton label="Loading customers…" layout="cards" /> : data?.items.length ? <div className="customer-directory-grid">{data.items.map(guest =>
-          <article className="customer-list-card" key={guest.id}>
-            <div className="customer-card-main"><h2>{contactFullName(guest)}</h2><p>{guest.phone ? displayPhone(guest.phone) : 'No mobile number'}</p></div>
-            {guest.sync !== 'No phone' && <Status status={guest.sync} />}
+        loading ? <WorkspaceSkeleton label="Loading customers…" /> : data?.items.length ? <ul className="customer-directory-list" aria-label={archived ? 'Archived customers' : 'Active customers'}>{data.items.map(guest =>
+          <li className="customer-list-row" key={guest.id} data-openable="" onClick={event => clickItem(event, opening ? undefined : () => void open(guest))}>
+            <div className="customer-row-name"><h2>{contactFullName(guest)}</h2><p>{guest.phone ? displayPhone(guest.phone) : 'No mobile number'}</p></div>
+            {guest.archivedAt ? <Status status="Archived" /> : guest.sync !== 'No phone' ? <Status status={guest.sync} /> : <span />}
+            <div className="customer-row-actions">
             <button type="button" className="btn secondary compact" aria-label={'View customer ' + contactFullName(guest)}
               disabled={opening === guest.id} onClick={() => void open(guest)}>{opening === guest.id ? 'Opening…' : 'View customer'}<ArrowRight size={15} aria-hidden="true" /></button>
-          </article>)}</div> : <Empty title={trimmed ? 'No matching customers' : 'No customers yet'} detail={trimmed ? 'Try a different name or mobile number.' : 'Add a customer to start your directory.'} />}
+            {archive && <button type="button" className="text-button" onClick={() => archive(guest)} aria-label={(guest.archivedAt ? 'Restore ' : 'Archive ') + contactFullName(guest)}>{guest.archivedAt ? 'Restore' : 'Archive'}</button>}
+            </div>
+          </li>)}</ul> : <Empty title={trimmed ? 'No matching customers' : archived ? 'No archived customers' : 'No customers yet'}
+            detail={trimmed ? 'Try a different name or mobile number.' : !archived ? 'Add a customer to start your directory.' : undefined} />}
       </div>
       {data && data.pageCount > 0 && <CustomerPagination data={data} page={page} change={value => navigate(query, value)} />}
     </section>

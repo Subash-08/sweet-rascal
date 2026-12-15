@@ -6,7 +6,7 @@ import { connectDatabase, databaseConfigured } from '../../../../lib/server/data
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
 import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
 import { parseContactPhone, phoneCharacters } from '../../../../lib/phone';
-import { contactFullName, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
+import { contactFullName, customerPageSizes, defaultCustomerPageSize, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog, transaction } from '../../../../lib/server/operations';
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
@@ -54,7 +54,7 @@ function customerDto(value: Record<string, unknown>, owner: boolean, compact = f
   return {
     id: value._id, name: value.name, middleName: value.middleName, surname: value.surname, phone: value.phone, phoneOriginal: compact ? undefined : value.phoneOriginal, assigned: value.assigned, sync: value.sync, revision: value.revision,
     notes: owner && !compact ? value.notes : '', contactNote: compact ? '' : value.contactNote,
-    companions: compact ? [] : value.companions, syncIssue: value.syncIssue, syncConfirmedAt: value.syncConfirmedAt,
+    companions: compact ? [] : value.companions, syncIssue: value.syncIssue, syncConfirmedAt: value.syncConfirmedAt, archivedAt: value.archivedAt,
   };
 }
 async function business() {
@@ -88,7 +88,8 @@ export async function GET(request: NextRequest, context: Context) {
       const query = request.nextUrl.searchParams.get('q')?.trim().slice(0, 80) ?? '';
       const { filter, sortKey } = customerSearch(query);
       async function* rows() {
-        const cursor = CustomerModel.find(filter).select('_id name middleName surname phone contactNote companions sync').sort({ [sortKey]: 1, _id: 1 }).lean().cursor({ batchSize: 100 });
+        const cursor = CustomerModel.find({ ...filter, archivedAt: request.nextUrl.searchParams.get('archived') === '1' ? { $ne: null } : null })
+          .select('_id name middleName surname phone contactNote companions sync').sort({ [sortKey]: 1, _id: 1 }).lean().cursor({ batchSize: 100 });
         try {
           for await (const guest of cursor) {
             yield [guest._id, contactFullName(guest), guest.phone, guest.contactNote, guest.companions?.map(person => `${contactFullName(person)} (${person.phone})`).join('; '), guest.sync];
@@ -143,17 +144,20 @@ export async function GET(request: NextRequest, context: Context) {
       const query = request.nextUrl.searchParams.get('q')?.trim().slice(0, 80) || '';
       const picker = request.nextUrl.searchParams.get('picker') === '1';
       if (picker && query.length < 2) return json({ items: [], next: null });
-      const { sortKey, filter } = customerSearch(query);
-      const fields = '_id name middleName surname nameKey phone assigned sync revision';
+      const { sortKey, filter: search } = customerSearch(query);
+      const archived = !picker && request.nextUrl.searchParams.get('archived') === '1';
+      if (archived && user.role !== 'Owner') throw new ApiError(403, 'Owner or Manager access is required to view archived customers.');
+      const filter = { ...search, archivedAt: archived ? { $ne: null } : null };
+      const fields = '_id name middleName surname nameKey phone assigned sync revision archivedAt';
       const pageInput = request.nextUrl.searchParams.get('page');
       if (!picker && pageInput !== null) {
         const requested = Number(pageInput);
         if (!/^\d+$/.test(pageInput) || !Number.isSafeInteger(requested) || requested < 1) {
           throw new ApiError(400, 'Choose a valid customer page.');
         }
-        const pageSize = 10;
+        const wantedSize = Number(request.nextUrl.searchParams.get('pageSize'));
+        const pageSize = customerPageSizes.includes(wantedSize) ? wantedSize : defaultCustomerPageSize;
         const count = CustomerModel.countDocuments(filter);
-        if (!query) count.hint({ _id: 1 });
         const readPage = (page: number) => CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
           .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean().exec();
         const [total, firstPage] = await Promise.all([count.maxTimeMS(5000).exec(), requested === 1 ? readPage(1) : undefined]);
@@ -167,14 +171,14 @@ export async function GET(request: NextRequest, context: Context) {
       if (cursor) {
         if (cursor.length > 1000) throw new ApiError(400, 'Invalid page. Start the search again.');
         const value = JSON.parse(Buffer.from(cursor, 'base64url').toString());
-        if (typeof value.value !== 'string' || typeof value.id !== 'string' || value.query !== query) throw new ApiError(400, 'Invalid page.');
+        if (typeof value.value !== 'string' || typeof value.id !== 'string' || value.query !== query || Boolean(value.archived) !== archived) throw new ApiError(400, 'Invalid page.');
         after = { $or: [{ [sortKey]: { $gt: value.value } }, { [sortKey]: value.value, _id: { $gt: value.id } }] };
       }
       const customers = await CustomerModel.find({ $and: [filter, after] })
         .select(fields).sort({ [sortKey]: 1, _id: 1 }).limit(11).lean();
       const rows = customers.slice(0, 10), last = rows.at(-1);
       return json({ items: rows.map(value => customerDto(value, false, true)),
-        next: customers.length > 10 && last ? Buffer.from(JSON.stringify({ value: last[sortKey], id: last._id, query })).toString('base64url') : null });
+        next: customers.length > 10 && last ? Buffer.from(JSON.stringify({ value: last[sortKey], id: last._id, query, archived })).toString('base64url') : null });
     }
     return json({ message: 'Not found.' }, 404);
   } catch (error) { return failure(error); }
@@ -224,9 +228,27 @@ export async function POST(request: NextRequest, context: Context) {
       }
       return response;
     }
-    const user = await requireUser(action === 'business' || action === 'users');
+    const user = await requireUser(action === 'business' || action === 'users' || action === 'customer-archive');
     const input = await body(request);
     if (action === 'link-billed-customer') return json(await linkBilledCustomer(input, user));
+    if (action === 'customer-archive') {
+      const { id, archived, revision } = z.object({ id: z.string().min(1).max(100), archived: z.boolean(), revision: z.number().int().nonnegative() }).parse(input);
+      const customer = await transaction(async session => {
+        const previous = await CustomerModel.findById(id).session(session).lean();
+        if (!previous) throw new ApiError(404, 'Customer not found.');
+        if (Boolean(previous.archivedAt) === archived) return previous;
+        if (previous.revision !== revision) throw new ApiError(409, 'This customer changed. Reopen the record and try again.');
+        const updated = await CustomerModel.findOneAndUpdate({ _id: id, revision }, {
+          $inc: { revision: 1 }, $set: { changedBy: user.id, ...(archived ? { archivedAt: new Date() } : {}) },
+          ...(!archived && { $unset: { archivedAt: 1 } }),
+        }, { session, returnDocument: 'after' }).lean();
+        if (!updated) throw new ApiError(409, 'This customer changed. Reopen the record and try again.');
+        await AuditModel.create([{ actor: user.name, action: archived ? 'Customer archived' : 'Customer restored', entityId: id,
+          detail: contactFullName(previous) }], { session });
+        return updated;
+      }, 'customer-writes');
+      return json({ customer: customerDto(customer, true) });
+    }
     if (action === 'catalog') {
       if (user.access === 'billing') throw new ApiError(403, 'This account cannot change food prices or dining tables.');
       return json(await saveCatalog(input, user));
@@ -284,6 +306,7 @@ export async function POST(request: NextRequest, context: Context) {
       const saved = await transaction(async session => {
         const previous = await CustomerModel.findById(value.id).session(session).lean();
         if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
+        if (previous?.archivedAt) throw new ApiError(409, 'Restore this customer before editing.');
         if (!value.phone && (!previous || previous.phone)) throw new ApiError(400, 'Enter the customer’s phone number.');
         if (value.phone && value.phone !== previous?.phone && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone }).session(session)) {
           throw new ApiError(409, 'This phone number already belongs to a customer. Search for that customer by number.');

@@ -205,7 +205,7 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
     value.guestPhone = phone;
   }
   if (value.staffId && !await UserModel.exists({ _id: value.staffId, active: true }).session(session)) throw new ApiError(400, 'Choose an active waiter.');
-  if (value.guestId && !await CustomerModel.exists({ _id: value.guestId }).session(session)) throw new ApiError(400, 'Choose an existing customer or clear the customer selection.');
+  if (value.guestId && value.guestId !== previous?.guestId && !await CustomerModel.exists({ _id: value.guestId, archivedAt: null }).session(session)) throw new ApiError(400, 'Choose an active customer or clear the customer selection.');
   if (value.kind === 'Dine-in' && (issuing || value.status === 'Open' || value.status === 'Upcoming') && value.covers < 1) throw new ApiError(400, 'Enter at least one guest for a dine-in order.');
   if ((issuing || value.status === 'Open') && value.kind !== 'Parcel' && !value.table) throw new ApiError(400, 'Choose a dining table. Parcel orders do not need a table.');
   const table = menu.tables.find(row => row.id === value.table);
@@ -384,7 +384,7 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
       throw new ApiError(409, 'This billed order already has customer details. They cannot be reassigned.');
     }
     if (await RefundModel.exists({ billId: invoice._id, 'payload.cancelled': true }).session(session)) throw new ApiError(409, 'This bill was cancelled.');
-    const guest = await CustomerModel.findById(customerId).select('name phone').session(session).lean();
+    const guest = await CustomerModel.findOne({ _id: customerId, archivedAt: null }).select('name phone').session(session).lean();
     if (!guest) throw new ApiError(404, 'Choose an existing customer.');
     const entry = event(user, 'Customer linked after billing', guest.name);
     const updated: Visit = { ...order, guestId: customerId, guest: guest.name, guestPhone: guest.phone,
@@ -532,7 +532,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     let guestId = current.guestId || previous.order.guestId;
     if (value.customer) {
       if (guestId && guestId !== value.customer.id) throw new ApiError(409, 'This bill already has a linked customer.');
-      const customer = await CustomerModel.findById(value.customer.id).select('name phone').session(session).lean();
+      const customer = await CustomerModel.findOne({ _id: value.customer.id, ...(guestId === value.customer.id ? {} : { archivedAt: null }) }).select('name phone').session(session).lean();
       if (!customer) throw new ApiError(404, 'The selected customer is no longer available. Choose another customer.');
       if (customerBillDetailsDiffer(previous.order, customer) && !value.customer.confirmedDifferentDetails) {
         throw new ApiError(409, 'Confirm that this customer is correct for the bill.');

@@ -139,9 +139,9 @@ export function GstReport({ onBill, refresh }: { onBill: (id: string) => void; r
         <Field label="Combined GST rate (%)"><input name="rate" type="number" min="0.01" max="100" step="0.01" placeholder="All GST rates" defaultValue={values.rate} /></Field>
         <Field label="Service"><select name="service" defaultValue={values.service}><option value="all">All services</option>{options(['Dine-in', 'Room guest food', 'Parcel'])}</select></Field>
         <Field label="Payment method"><select name="method" defaultValue={values.method}><option value="all">All methods</option>{options([...methods])}</select></Field>
-        <Field label="Invoice status"><select name="status" defaultValue={values.status}><option value="all">All statuses</option>{options(['Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'])}</select></Field>
+        <Field label="Invoice status"><select name="status" defaultValue={values.status}><option value="all">All status</option>{options(['Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'])}</select></Field>
       </>}</ReportFilterDrawer>}
-      <p className="hint">Daily reconciliation uses the date and invoice series filters and includes all review statuses, zero-GST invoices and cancellations.</p>
+      <p className="hint">Daily reconciliation uses the date and invoice series filters and includes every review status, zero-GST invoices and cancellations.</p>
     </section>
     {exporting && <p role="status">Preparing download…</p>}
     {exportError && <p className="error" role="alert">{exportError}</p>}

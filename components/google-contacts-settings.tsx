@@ -12,14 +12,19 @@ const endpoint = '/api/google-contacts';
 
 export async function contactRequest(action: string, data: object = {}) {
   const result = await fetch(endpoint + '/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-  const payload = await result.json();
-  if (!result.ok) throw new Error(payload.message || 'Google Contacts could not be reached.');
+  if (result.status === 504) {
+    throw Object.assign(new Error(action === 'label-import'
+      ? 'The import timed out. Some contacts may have saved. Preview the label again to see what remains.'
+      : 'Google Contacts took too long to respond. Please try again.'), { status: 504 });
+  }
+  const payload = await result.json().catch(() => null);
+  if (!result.ok || !payload) throw new Error(payload?.message || 'Google Contacts could not complete the request.');
   return payload;
 }
 
 type Label = { resourceName: string; name: string; memberCount: number };
 type LabelRow = { resource: string; name: string; phone: string; issue?: string; phones?: PhoneReview[] };
-type LabelPreview = { name: string; ready: number; linked: number; rows: LabelRow[]; ticket: string };
+type LabelPreview = { name: string; ready: number; linked: number; archived?: number; rows: LabelRow[]; ticket: string };
 const reviewHeaders = ['Contact name', 'Original phone number', 'Country', 'Country calling code', 'Number type', 'Standard international format', 'Local format', 'Validation status', 'Duplicate status', 'Remarks'];
 
 function savePhoneReview(rows: string[][]) {
@@ -76,6 +81,7 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
           : `Updated ${result.changed} linked contacts.${result.pending ? ' Preview the label to import ' + result.pending + ' new or unlinked contacts.' : ''}`);
       }
     } catch (cause) {
+      if (action === 'label-import' && cause instanceof Error && 'status' in cause && cause.status === 504) setPreview(undefined);
       setError(cause instanceof Error ? cause.message : 'Could not complete the label sync.');
     } finally { setBusy(false); }
   }
@@ -108,7 +114,7 @@ function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActi
     </>}
     {preview && <section className="section-spacing">
       <h4>{preview.name} import preview</h4>
-      <p>{ready} ready · {linked} linked · {preview.rows.length} need review</p>
+      <p>{ready} ready · {linked} linked · {preview.rows.length} need review{Boolean(preview.archived) && ` · ${preview.archived} archived`}</p>
       {preview.rows.length > 0 && <details open={preview.rows.length <= 25}><summary>Contacts that need review</summary><ul>
         {preview.rows.map(row => <li key={row.resource}><strong>{row.name}</strong>{row.phone && ' · ' + displayPhone(row.phone)}
           {' · '}{row.issue}

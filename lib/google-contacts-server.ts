@@ -159,6 +159,15 @@ export const marker = 'sweet_rascal_contact_id';
 const phoneMarker = 'sweet_rascal_managed_phones';
 const fields = 'metadata,names,phoneNumbers,clientData';
 
+export function googleNameParts(names?: GooglePerson['names']) {
+  const primary = names?.[0];
+  const given = primary?.givenName?.trim() ?? '';
+  const middle = primary?.middleName?.trim() ?? '';
+  const family = primary?.familyName?.trim() ?? '';
+  return { name: given || middle || family || primary?.displayName?.trim() || '',
+    middleName: given ? middle : '', surname: given || middle ? family : '' };
+}
+
 export function normalPhone(value: string) {
   return parseContactPhone(value) ?? '';
 }
@@ -292,8 +301,13 @@ export async function syncContact(c: Config, input: Contact, options?: {
     const number = googlePhoneKey(phone);
     return !number || !requestedPhones.has(number) && !previousManaged.has(number);
   }).map(({ value, type }) => ({ value, type }));
-  const { familyName, middleName, honorificPrefix, honorificSuffix } = match?.names?.[0] ?? {};
-  const managed = { names: [{ givenName: input.name, familyName: input.surname ?? familyName, middleName: input.middleName ?? middleName, honorificPrefix, honorificSuffix }],
+  const { givenName, familyName, middleName, honorificPrefix, honorificSuffix } = match?.names?.[0] ?? {};
+  const previousName = googleNameParts(match?.names);
+  const keepGoogleNameFields = !givenName?.trim() && Boolean(middleName?.trim() || familyName?.trim()) &&
+    previousName.name === input.name && (input.middleName ?? '') === previousName.middleName &&
+    (input.surname ?? previousName.surname) === previousName.surname;
+  const managed = { names: [keepGoogleNameFields ? { givenName, familyName, middleName, honorificPrefix, honorificSuffix }
+    : { givenName: input.name, familyName: input.surname ?? familyName, middleName: input.middleName ?? middleName, honorificPrefix, honorificSuffix }],
     phoneNumbers: [{ value: originalByNumber.get(input.phone) ?? internationalPhone(input.phone),
       type: reviewPhone(input.phone, true).type === 'Mobile' ? 'mobile' : 'other' },
       ...input.additionalPhones.map(item => ({ value: originalByNumber.get(item.phone) ?? internationalPhone(item.phone), type: item.name })), ...extraPhones],

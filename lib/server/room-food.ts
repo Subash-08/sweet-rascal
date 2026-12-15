@@ -103,7 +103,8 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
     let detail = account.room;
     let removed = false;
     if (action.type === 'open' || action.type === 'details') {
-      if (action.details.guestId && !await CustomerModel.exists({ _id: action.details.guestId }).session(session)) fail('Choose an existing customer or clear the selection.');
+      if (action.details.guestId && action.details.guestId !== saved?.guestId &&
+        !await CustomerModel.exists({ _id: action.details.guestId, archivedAt: null }).session(session)) fail('Choose an active customer or clear the selection.');
       const candidates = await OrderModel.find({ room: { $exists: true }, status: 'Open', _id: { $ne: account.id } }).select('room.room room.guest room.guestId').session(session).lean();
       if (candidates.some(candidate => {
         const other = candidate.room as RoomFoodAccount;

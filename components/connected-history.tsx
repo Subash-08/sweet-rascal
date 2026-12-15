@@ -223,7 +223,7 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0, billingAcce
             </div>
             <Field label="Service"><select name="service" defaultValue={values.service}><option value="all">All services</option><option>Dine-in</option><option>Room guest food</option><option>Parcel</option></select></Field>
             {active !== 'activity' && <Field label={active === 'refunds' ? 'Refund method' : 'Bills paid using'}><select name="method" defaultValue={values.method}><option value="all">All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
-            {active === 'sales' && <Field label="Bill status"><select name="status" defaultValue={values.status}>{statuses.filter(value => value !== 'Voided').map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
+            {active === 'sales' && <Field label="Bill status"><select name="status" defaultValue={values.status}>{statuses.filter(value => value !== 'Voided').map(value => <option key={value} value={value}>{value === 'all' ? 'All status' : value}</option>)}</select></Field>}
             {active === 'refunds' && <Field label="Refund type"><select name="refundType" defaultValue={values.refundType}><option value="all">All refunds</option>
               {refundTypes.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
             </select></Field>}
@@ -234,7 +234,7 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0, billingAcce
         <Field label="To"><input type="date" name="to" value={to} disabled={staffBills} aria-describedby={hintId} aria-invalid={Boolean(dateError)} onChange={event => update({ to: event.target.value })} /></Field>
         <Field label="Service"><select name="service" value={service} onChange={event => update({ service: event.target.value })}><option value="all">All services</option><option>Dine-in</option><option>Room guest food</option><option>Parcel</option></select></Field>
         {active !== 'activity' && <Field label={active === 'bills' || active === 'sales' ? 'Bills paid using' : active === 'refunds' ? 'Refund method' : 'Payment method'}><select name="method" value={method} onChange={event => update({ method: event.target.value })}><option value="all">All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
-        {active === 'bills' && <Field label="Bill status"><select name="status" value={status} onChange={event => update({ status: event.target.value })}>{statuses.map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
+        {active === 'bills' && <Field label="Bill status"><select name="status" value={status} onChange={event => update({ status: event.target.value })}>{statuses.map(value => <option key={value} value={value}>{value === 'all' ? 'All status' : value}</option>)}</select></Field>}
         <div className="ch-reset"><button type="button" className="text-button" onClick={reset}>Reset Filters</button></div>
       </div>}
       {resource !== 'sales' && <p className="ch-hint" id={hintId}>{staffBills ? 'This account can view today’s records only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>}

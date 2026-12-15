@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { activeContactLabel, ContactError, googleContactClient, googleContactScope, marker, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
+import { activeContactLabel, ContactError, googleContactClient, googleContactScope, googleNameParts, marker, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
 import { companionGoogleMode, contactFullName, contactNoteMaxLength, type Guest } from '../demo';
 import { reviewPhone, storagePhone, type PhoneReview } from '../phone';
 import { CustomerModel, IntegrationModel } from './models';
+import { transaction } from './operations';
+import type { AnyBulkWriteOperation } from 'mongoose';
 
 const limit = 2000;
 const googleFields = 'metadata,names,phoneNumbers,biographies,clientData,memberships';
@@ -12,7 +14,7 @@ type Group = { resourceName: string; name: string; groupType: string; memberCoun
 type Link = { scope: string; group: string; resource: string; fingerprint: string };
 type ContactFields = { name: string; middleName: string; surname: string; phone: string; phoneOriginal?: string; contactNote: string; extra: { name: string; phone: string; phoneOriginal?: string }[] };
 type PreviewTicket = { exp: number; scope: string; group: string; digest: string };
-type Review = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string; phones?: PhoneReview[] };
+type Review = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review' | 'archived'; issue?: string; phones?: PhoneReview[] };
 
 const fingerprint = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
 export const legacyContactFingerprint = (link: Link) => !link.fingerprint.startsWith('v2:');
@@ -33,9 +35,7 @@ const reviewPersonPhones = (person?: GooglePerson) => person?.phoneNumbers?.leng
   : [reviewPhone('')];
 
 function readPerson(person: GooglePerson, checks = reviewPersonPhones(person)): ContactFields | string {
-  const name = person.names?.[0]?.givenName?.trim() ?? '';
-  const middleName = person.names?.[0]?.middleName?.trim() ?? '';
-  const surname = person.names?.[0]?.familyName?.trim() ?? '';
+  const { name, middleName, surname } = googleNameParts(person.names);
   const contactNote = person.biographies?.[0]?.value?.trim() ?? '';
   if (!name || [name, middleName, surname].some(part => part.length > 120)) return 'Review the name fields in Google Contacts.';
   if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 3,000 characters.';
@@ -138,7 +138,7 @@ async function reviewLabel(config: Config, group: string) {
     { 'googleLink.scope': scope, 'googleLink.resource': { $in: resources } },
     { _id: { $in: candidates.flatMap(item => item.markerId?.startsWith('guest-') ? [item.markerId] : []) } },
     { phone: { $in: values } }, { 'companions.phone': { $in: values } }] })
-    .select('_id name middleName surname phone contactNote companions googleLink revision').lean();
+    .select('_id name middleName surname phone contactNote companions googleLink revision archivedAt').lean();
   const byGoogle = new Map(customers.filter(row => row.googleLink?.scope === scope).map(row => [row.googleLink!.resource, row]));
   const byId = new Map(customers.map(row => [row._id, row]));
   const byPhone = new Map<string, Set<string>>();
@@ -153,12 +153,15 @@ async function reviewLabel(config: Config, group: string) {
     const existing = linked ?? (markerId ? byId.get(markerId) : undefined);
     const failure = (issue: string) => ({ resource, name, phone: typeof data === 'string' ? '' : data.phone, status: 'review' as const, issue, phones: checks });
     let row: Review;
-    if (markerId?.startsWith('companion-')) row = failure('Already managed as an additional contact in Sweet Rascal.');
+    if (existing?.archivedAt) row = { resource, name, phone: existing.phone, status: 'archived', issue: 'Archived in Sweet Rascal.' };
+    else if (markerId?.startsWith('companion-')) row = failure('Already managed as an additional contact in Sweet Rascal.');
     else if (typeof data === 'string') row = failure(data);
     else if (existing?.googleLink && (existing.googleLink.scope !== scope || existing.googleLink.resource !== resource)) row = failure('This CRM customer is linked to another Google contact.');
     else {
       const phones = [data.phone, ...data.extra.map(item => item.phone)];
-      if (phones.some(phone => (phoneCounts.get(phone) ?? 0) > 1 || [...(byPhone.get(phone) ?? [])].some(id => id !== existing?._id))) {
+      if (phones.some(phone => [...(byPhone.get(phone) ?? [])].some(id => id !== existing?._id && byId.get(id)?.archivedAt))) {
+        row = failure('This number belongs to an archived CRM customer. Restore that customer before linking it.');
+      } else if (phones.some(phone => (phoneCounts.get(phone) ?? 0) > 1 || [...(byPhone.get(phone) ?? [])].some(id => id !== existing?._id))) {
         row = failure('A phone number is shared with another contact. Review the match before importing.');
       } else if (existing && existing.googleLink?.group !== group &&
         customerFingerprint(existing, existing.middleName == null) !== contactFingerprint(data, existing.middleName == null)) {
@@ -195,6 +198,7 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
   const digest = fingerprint(ready.map(({ row, data, existing }) => [row.resource, data, existing?._id, existing?.revision]));
   if (action === 'preview') return {
     name: label.name, ready: ready.length, linked: entries.filter(entry => entry.row.status === 'linked').length,
+    archived: entries.filter(entry => entry.row.status === 'archived').length,
     rows: entries.filter(entry => entry.row.status === 'review').map(entry => entry.row),
     ...(value?.report === true ? { phoneReport: reviewed.phoneReport() } : {}),
     ticket: sign(config, { scope, group, digest, exp: Date.now() + 600_000 }),
@@ -208,7 +212,8 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
       throw new ContactError(409, 'The preview expired or contacts changed. Preview the label again before importing.');
     }
   }
-  const relevant = action === 'import' ? ready : entries.filter(entry => entry.existing?.googleLink?.group === group);
+  const relevant = action === 'import' ? ready : entries.filter(entry => entry.existing?.googleLink?.group === group && entry.row.status !== 'archived');
+  const staged = [];
   for (const { row, data, existing } of relevant) {
     if (row.status === 'review' || typeof data === 'string') { issues.push(row); continue; }
     const link = linkFor(config, group, row.resource, data);
@@ -225,18 +230,50 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
       ...extra.map(person => ({ ...person, id: existing?.companions.find(old => companionGoogleMode(old) === 'grouped' && old.phone === person.phone)?.id ?? 'companion-' + randomUUID(), googleMode: 'grouped' as const }))];
     if (companions.length > 10) { issues.push({ ...row, status: 'review', issue: 'This update would exceed the CRM’s 10 additional contacts.' }); continue; }
     const values = { ...fields, companions, nameKey: contactFullName(fields).toLocaleLowerCase('en-IN'), sync: 'Synced' as const, syncConfirmedAt: now, googleLink: link, changedBy: actor };
-    if (existing) {
-      const result = await CustomerModel.updateOne({ _id: existing._id, revision: existing.revision },
-        { $set: values, $unset: { syncIssue: 1 }, $inc: { revision: 1 } });
-      if (!result.matchedCount) { issues.push({ ...row, status: 'review', issue: 'The CRM customer changed during sync. Try again.' }); continue; }
-    } else {
-      await CustomerModel.create({ ...values, _id: 'guest-' + randomUUID(), assigned: 'Owner' });
-    }
-    changed += 1;
+    staged.push({ row, existing, values });
+  }
+  // Serial per-contact saves add a network round trip for every row. Check
+  // current revisions and phone conflicts once per batch, then write together.
+  for (let start = 0; start < staged.length; start += 100) {
+    const batch = staged.slice(start, start + 100);
+    const result = await transaction(async session => {
+      const ids = batch.flatMap(item => item.existing ? [item.existing._id] : []);
+      const phones = [...new Set(batch.flatMap(({ values }) => [values.phone, ...values.companions.map(person => person.phone)]).filter(Boolean))];
+      const latest = await CustomerModel.find({ $or: [{ _id: { $in: ids } }, { phone: { $in: phones } }, { 'companions.phone': { $in: phones } }] })
+        .select('_id phone companions.phone revision archivedAt').session(session).lean();
+      const byId = new Map(latest.map(item => [item._id, item]));
+      const byPhone = new Map<string, Set<string>>();
+      for (const item of latest) for (const phone of [item.phone, ...item.companions.map(person => person.phone)]) {
+        if (!byPhone.has(phone)) byPhone.set(phone, new Set());
+        byPhone.get(phone)!.add(item._id);
+      }
+      const operations: AnyBulkWriteOperation<{ _id: string; [field: string]: unknown }>[] = [];
+      const issues: Review[] = [];
+      for (const { row, existing, values } of batch) {
+        const current = existing && byId.get(existing._id);
+        const occupied = [values.phone, ...values.companions.map(person => person.phone)].some(phone => [...(byPhone.get(phone) ?? [])].some(id => id !== existing?._id));
+        if (occupied || existing && (!current || current.archivedAt || current.revision !== existing.revision)) {
+          issues.push({ ...row, status: 'review', issue: 'The CRM contact or phone match changed during sync. Preview again.' });
+          continue;
+        }
+        operations.push(existing ? { updateOne: {
+          filter: { _id: existing._id, revision: existing.revision, archivedAt: null },
+          update: { $set: values, $unset: { syncIssue: 1 }, $inc: { revision: 1 } },
+        } } : { insertOne: { document: { ...values, _id: 'guest-' + randomUUID(), assigned: 'Owner' } } });
+      }
+      if (!operations.length) return { changed: 0, issues };
+      const written = await CustomerModel.bulkWrite(operations, { session });
+      if (written.insertedCount + written.matchedCount !== operations.length) {
+        throw new ContactError(409, 'Some contacts changed during this batch. Preview the label again to continue.');
+      }
+      return { changed: operations.length, issues };
+    }, 'customer-writes');
+    changed += result.changed;
+    issues.push(...result.issues);
   }
   if (action === 'pull') {
     const members = new Set(entries.map(entry => entry.row.resource));
-    for (const customer of customers) if (customer.googleLink?.scope === scope && customer.googleLink.group === group && !members.has(customer.googleLink.resource)) {
+    for (const customer of customers) if (!customer.archivedAt && customer.googleLink?.scope === scope && customer.googleLink.group === group && !members.has(customer.googleLink.resource)) {
       issues.push({ resource: customer.googleLink.resource!, name: contactFullName(customer), phone: customer.phone,
         status: 'review', issue: 'This contact was removed from the label or deleted in Google. The CRM record was kept.' });
     }

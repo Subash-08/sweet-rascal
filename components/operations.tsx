@@ -16,7 +16,7 @@ const reservesTable = (order: Visit) => order.kind !== 'Parcel' && !order.guestL
 
 export function Dining({ data, allOrders, role, canAddTable = true, update, open, start, startParcel, notify, depart }: { data: Database; allOrders: Visit[]; role: Role; canAddTable?: boolean; update: Update; open: (order: Visit) => void; start: (table: string) => void; startParcel?: () => void; notify: (message: string) => void; depart: (order: Visit) => void }) {
   const [area, setArea] = useState('All areas');
-  const [filter, setFilter] = useState('All statuses');
+  const [filter, setFilter] = useState('All status');
   const [editing, setEditing] = useState<Table | 'new'>();
   const diningAreas = [...new Set(data.tables.map(table => table.area))];
   const areas = ['All areas', ...diningAreas];
@@ -27,13 +27,13 @@ export function Dining({ data, allOrders, role, canAddTable = true, update, open
   });
   const showAreas = diningAreas.length > 1;
   const activeArea = showAreas && diningAreas.includes(area) ? area : 'All areas';
-  const visible = tableStates.filter(({ table, status }) => (activeArea === 'All areas' || table.area === activeArea) && (filter === 'All statuses' || status === filter));
+  const visible = tableStates.filter(({ table, status }) => (activeArea === 'All areas' || table.area === activeArea) && (filter === 'All status' || status === filter));
   const edit = editing === 'new' ? undefined : editing;
   return <><Title title="Dining tables" subtitle="Select an available table to take a dine-in order." action={<>
     {startParcel && <button className="btn secondary" onClick={startParcel}><Package size={17} /> Parcel</button>}
     {canAddTable && <button className="btn secondary" onClick={() => setEditing('new')}><Plus size={17} /> Add table</button>}
   </>} />
-    <div className="dining-tools">{showAreas && <div className="chips" aria-label="Dining areas">{areas.map(name => <button key={name} aria-pressed={activeArea === name} className={activeArea === name ? 'active' : ''} onClick={() => setArea(name)}>{name}</button>)}</div>}<select aria-label="Table status" value={filter} onChange={e => setFilter(e.target.value)}>{['All statuses', 'Available', 'Occupied', 'Reserved'].map(status => <option key={status}>{status}</option>)}</select></div>
+    <div className="dining-tools">{showAreas && <div className="chips" aria-label="Dining areas">{areas.map(name => <button key={name} aria-pressed={activeArea === name} className={activeArea === name ? 'active' : ''} onClick={() => setArea(name)}>{name}</button>)}</div>}<select aria-label="Table status" value={filter} onChange={e => setFilter(e.target.value)}>{['All status', 'Available', 'Occupied', 'Reserved'].map(status => <option key={status}>{status}</option>)}</select></div>
     <div className="table-cards">{visible.map(({ table, order, status }) => {
       const visibleOrder = order && data.orders.some(item => item.id === order.id) ? order : undefined;
       const openTable = !order ? () => start(table.id) : order.kind === 'Room guest food' || order.status === 'Billed' || visibleOrder ? () => open(order) : undefined;
@@ -58,7 +58,7 @@ export function Dining({ data, allOrders, role, canAddTable = true, update, open
       const table = { id: edit?.id ?? recordId('table'), name, area: tableArea, seats };
       try { await update(state => ({ ...state, tables: edit ? state.tables.map(item => item.id === edit.id ? table : item) : [...state.tables, table] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save table.'; }
       if (!edit) {
-        setFilter('All statuses');
+        setFilter('All status');
         if (activeArea !== 'All areas') setArea(tableArea);
       }
       setEditing(undefined);
@@ -280,12 +280,15 @@ function hasCustomerFormEdits(form: HTMLFormElement | null) {
   });
 }
 
-export function Customers({ data, role, selected, select, edit, add, viewBill, retry, viewHistory, previousBills }: { data: Database; role: Role; selected?: Guest; select: (guest?: Guest) => void; edit: (guest: Guest) => void; add: () => void; viewBill: (bill: Bill) => void; retry: (guest: Guest) => void; viewHistory?: (guest: Guest) => void; previousBills?: ReactNode }) {
+export function Customers({ data, role, selected, select, edit, add, viewBill, retry, viewHistory, previousBills, archive }: { data: Database; role: Role; selected?: Guest; select: (guest?: Guest) => void; edit: (guest: Guest) => void; add: () => void; viewBill: (bill: Bill) => void; retry: (guest: Guest) => void; viewHistory?: (guest: Guest) => void; previousBills?: ReactNode; archive?: (guest: Guest) => void }) {
   const contactStatus = (guest: Guest) => isSampleGuest(guest.id) ? 'Sample' : guest.sync;
   if (selected) {
     const visits = previousBills ? [] : data.bills.filter(bill => bill.order.guestId === selected.id);
-    return <><Title title={contactFullName(selected)} subtitle={selected.phone ? displayPhone(selected.phone) : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button><button className="btn primary" onClick={() => edit(selected)}>Edit customer</button></>} />
-      <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? displayPhone(selected.phone) : 'No mobile number'}</p><Status status={contactStatus(selected)} />{selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
+    return <><Title title={contactFullName(selected)} subtitle={selected.phone ? displayPhone(selected.phone) : 'No mobile number'} action={<><button className="btn secondary" onClick={() => select()}><ArrowLeft size={16} /> Customers</button>
+      {archive && <button className="btn secondary" onClick={() => archive(selected)}>{selected.archivedAt ? 'Restore customer' : 'Archive customer'}</button>}
+      {!selected.archivedAt && <button className="btn primary" onClick={() => edit(selected)}>Edit customer</button>}</>} />
+      <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? displayPhone(selected.phone) : 'No mobile number'}</p><Status status={selected.archivedAt ? 'Archived' : contactStatus(selected)} />
+        {!selected.archivedAt && selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{!selected.archivedAt && contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
         <h3>Phone contact note</h3><p>{selected.contactNote || 'No contact note added.'}</p></section>
         <section className="panel profile-card"><Users size={24} /><h2>Additional contacts</h2>
           {selected.companions.length ? selected.companions.map((item, index) => <div key={item.id ?? index} className="additional-contact-detail">
@@ -436,8 +439,7 @@ export function Settings({ business, update, notify, persist }: { business: Busi
   const [saving, setSaving] = useState(false);
   const [gstRate, setGstRate] = useState(String(business.taxRate * 2));
   const gstComponent = Number(gstRate) / 2;
-  return <><Title title="Settings" subtitle="Manage restaurant details, A4 printing and contact sync." />
-    <form className="panel settings-panel" onSubmit={async event => {
+  return <form className="panel settings-panel" onSubmit={async event => {
       event.preventDefault();
       if (saving) return;
       const form = new FormData(event.currentTarget), taxRate = gstComponent;
@@ -462,6 +464,5 @@ export function Settings({ business, update, notify, persist }: { business: Busi
       <fieldset className="settings-group"><legend>Automatic contact sync</legend><label className="check-field"><input name="contactSync" type="checkbox" defaultChecked={business.contactSync} /> Sync customers to Google when saved on this browser</label>
       <p className="hint">Only the phone contact note syncs. Additional contacts sync individually if selected. Existing Google contacts are never deleted from Sweet Rascal.</p></fieldset>
       {error && <p className="error" role="alert">{error}</p>}<button className="btn primary" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>
-    </form>
-  </>;
+    </form>;
 }
