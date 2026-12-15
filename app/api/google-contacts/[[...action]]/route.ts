@@ -7,6 +7,7 @@ import { currentUser } from '../../../../lib/server/auth';
 import { BusinessModel, CustomerModel } from '../../../../lib/server/models';
 import { databaseConfigured } from '../../../../lib/server/database';
 import { googleContactsForGuest } from '../../../../lib/demo';
+import { checkLabelLink, contactLabels, labelAction, labelConnection, legacyContactFingerprint, requireCurrentGoogleContact, syncedGoogleLink } from '../../../../lib/server/google-label-sync';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -15,6 +16,7 @@ type Context = { params: Promise<{ action?: string[] }> };
 type Session = { role: ContactRole; fingerprint: string; exp: number };
 type Flow = { state: string; verifier: string; exp: number };
 const sessionSeconds = 60 * 60 * 12;
+const dailyScheduled = () => process.env.VERCEL_ENV === 'production' && Boolean(process.env.CRON_SECRET);
 const response = (body: object, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const cookie = (secure: boolean, maxAge: number) => ({ httpOnly: true, secure, maxAge, sameSite: 'lax' as const, path: '/api/google-contacts' });
 
@@ -64,7 +66,9 @@ export async function GET(request: NextRequest, context: Context) {
   try { role = await session(request, settings); } catch { return response({ configured: false, reason: 'storage-unavailable' }, 503); }
   if (!action) {
     try {
-      return response({ configured: true, access: role ?? null, appAuth: databaseConfigured(), connected: role ? Boolean(await connection(settings)) : false,
+      const connected = role ? Boolean(await connection(settings)) : false;
+      const labelStatus = connected && role === 'owner' && settings.mongo ? { active: await labelConnection(settings), dailyScheduled: dailyScheduled() } : {};
+      return response({ configured: true, access: role ?? null, appAuth: databaseConfigured(), connected, ...labelStatus,
         account: role === 'owner' ? settings.account : undefined });
     } catch { return response({ configured: false, reason: 'storage-unavailable' }, 503); }
   }
@@ -126,6 +130,15 @@ export async function POST(request: NextRequest, context: Context) {
       next.cookies.set(stateCookie, sign(settings, flow), cookie(settings.secure, 600));
       return next;
     }
+    if (['labels', 'label-preview', 'label-import', 'label-pull'].includes(action)) {
+      if (role !== 'owner' || !settings.mongo) return response({ message: 'Only the Owner can manage label imports in the connected CRM.' }, 403);
+      if (action === 'labels') return response({ ...await contactLabels(settings), dailyScheduled: dailyScheduled() });
+      const payload = await readContactBody(request, 4096);
+      const owner = await currentUser();
+      if (owner?.role !== 'Owner') return response({ message: 'Sign in as Owner to manage this label.' }, 403);
+      if (action === 'label-preview') return response(await labelAction(settings, 'preview', payload, owner.id));
+      return response(await singleContactWrite(settings, () => labelAction(settings, action === 'label-import' ? 'import' : 'pull', payload, owner.id)));
+    }
     if (action === 'sync') {
       const connectedWorkspace = databaseConfigured();
       // The connected workspace sends only an ID. The preview sends the full note and labeled numbers.
@@ -143,10 +156,28 @@ export async function POST(request: NextRequest, context: Context) {
           const validated = contacts.map(contactInput);
           const phones = validated.flatMap(contact => [contact.phone, ...contact.additionalPhones.map(person => person.phone)]);
           if (new Set(phones).size !== phones.length) throw new ContactError(409, 'A phone number can only be synced once per customer.');
-          await singleContactWrite(settings, async () => { for (const contact of validated) await syncContact(settings, contact); });
-          const confirmedAt = new Date().toISOString();
-          const updated = await CustomerModel.updateOne({ _id: id, revision: customer.revision }, { $set: { sync: 'Synced', syncConfirmedAt: confirmedAt }, $unset: { syncIssue: 1 } });
-          if (!updated.matchedCount) return response({ message: 'Customer changed during sync. Save or retry the latest details.' }, 409);
+          const confirmedAt = await singleContactWrite(settings, async () => {
+            const active = await labelConnection(settings);
+            checkLabelLink(settings, active?.group, customer.googleLink);
+            let googleLink = customer.googleLink ?? undefined;
+            if (!validated.some(contact => contact.id === id) && googleLink) throw new ContactError(409, 'A linked contact needs a main mobile number.');
+            for (const contact of validated) {
+              const primary = contact.id === id;
+              const currentLink = primary ? googleLink : undefined;
+              const options = primary && active ? { group: active.group, resource: currentLink?.resource,
+                check: currentLink ? (person: Parameters<typeof requireCurrentGoogleContact>[0]) => requireCurrentGoogleContact(person, currentLink, contact.middleName) : undefined } : undefined;
+              const result = await syncContact(settings, contact, options);
+              if (primary && active) {
+                googleLink = syncedGoogleLink(settings, active.group, result,
+                  Boolean(currentLink && legacyContactFingerprint(currentLink) && contact.middleName === undefined)) ?? googleLink;
+              }
+            }
+            const at = new Date().toISOString();
+            const updated = await CustomerModel.updateOne({ _id: id, revision: customer.revision },
+              { $set: { sync: 'Synced', syncConfirmedAt: at, ...(googleLink ? { googleLink } : {}) }, $unset: { syncIssue: 1 } });
+            if (!updated.matchedCount) throw new ContactError(409, 'Customer changed during sync. Save or retry the latest details.');
+            return at;
+          });
           return response({ synced: true, syncConfirmedAt: confirmedAt });
         } catch (error) {
           await CustomerModel.updateOne({ _id: id, revision: customer.revision }, { $set: { sync: 'Sync pending', syncIssue: error instanceof ContactError ? error.message : 'Contact sync failed. Retry.' }, $unset: { syncConfirmedAt: 1 } });

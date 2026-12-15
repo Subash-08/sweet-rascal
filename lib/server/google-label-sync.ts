@@ -1,0 +1,224 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { ContactError, googleContactClient, marker, pkceChallenge, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
+import { companionGoogleMode, contactFullName, contactNoteMaxLength, type Guest } from '../demo';
+import { parseIndianPhone } from '../indian-phone';
+import { CustomerModel, IntegrationModel } from './models';
+
+const limit = 2000;
+const googleFields = 'metadata,names,phoneNumbers,biographies,clientData,memberships';
+const resourcePattern = /^people\/[\w-]+$/;
+const groupPattern = /^contactGroups\/[\w-]+$/;
+const scopeOf = (config: Config) => pkceChallenge(config.integrationKey + '|' + config.account);
+type Group = { resourceName: string; name: string; groupType: string; memberCount: number; memberResourceNames?: string[] };
+type Link = { scope: string; group: string; resource: string; fingerprint: string };
+type ContactFields = { name: string; middleName: string; surname: string; phone: string; contactNote: string; extra: { name: string; phone: string }[] };
+type PreviewTicket = { exp: number; scope: string; group: string; digest: string };
+type Review = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string };
+
+const fingerprint = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+export const legacyContactFingerprint = (link: Link) => !link.fingerprint.startsWith('v2:');
+
+function contactFingerprint({ name, middleName, surname, phone, contactNote, extra }: ContactFields, legacy = false) {
+  const fields = [name, surname, phone, contactNote, [...extra].sort((a, b) => a.phone.localeCompare(b.phone))];
+  return legacy ? fingerprint(fields) : 'v2:' + fingerprint([...fields, middleName]);
+}
+
+function customerFingerprint(customer: Pick<Guest, 'name' | 'middleName' | 'surname' | 'phone' | 'companions'> & { contactNote?: string | null }, legacy = false) {
+  return contactFingerprint({ name: customer.name, middleName: customer.middleName ?? '', surname: customer.surname ?? '', phone: customer.phone,
+    contactNote: customer.contactNote ?? '', extra: customer.companions.filter(person => companionGoogleMode(person) === 'grouped')
+      .map(({ name, phone }) => ({ name, phone })) }, legacy);
+}
+
+function readPerson(person: GooglePerson): ContactFields | string {
+  const name = person.names?.[0]?.givenName?.trim() ?? '';
+  const middleName = person.names?.[0]?.middleName?.trim() ?? '';
+  const surname = person.names?.[0]?.familyName?.trim() ?? '';
+  const contactNote = person.biographies?.[0]?.value?.trim() ?? '';
+  if (!name || [name, middleName, surname].some(part => part.length > 120)) return 'Review the name fields in Google Contacts.';
+  if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 3,000 characters.';
+  const numbers = person.phoneNumbers ?? [];
+  const primary = numbers.findIndex(number => number.metadata?.primary);
+  const phones = numbers.map(number => parseIndianPhone(number.canonicalForm ?? number.value));
+  if (!numbers.length || phones.some(phone => !phone)) return 'Review missing, invalid, or unsupported phone numbers.';
+  if (new Set(phones).size !== phones.length) return 'This contact repeats the same phone number.';
+  if (numbers.length > 11) return 'This contact has more than 10 additional phone numbers.';
+  const main = primary < 0 ? 0 : primary;
+  const extra = numbers.flatMap((number, index) => index === main ? [] : [{ name: (number.type?.trim() || 'Phone').slice(0, 120), phone: phones[index]! }]);
+  return { name, middleName, surname, phone: phones[main]!, contactNote, extra };
+}
+
+const linkFor = (config: Config, group: string, resource: string, data: ContactFields, legacy = false): Link =>
+  ({ scope: scopeOf(config), group, resource, fingerprint: contactFingerprint(data, legacy) });
+
+export async function labelConnection(config: Config) {
+  const record = await IntegrationModel.findById(config.integrationKey).select('labelScope labelGroup lastLabelSync').lean();
+  if (record?.labelScope !== scopeOf(config) || !record.labelGroup) return undefined;
+  return { group: record.labelGroup, lastSync: record.lastLabelSync };
+}
+
+export function requireCurrentGoogleContact(person: GooglePerson, link: Link, proposedMiddleName?: string) {
+  const data = readPerson(person);
+  const legacy = legacyContactFingerprint(link);
+  if (typeof data === 'string' || contactFingerprint(data, legacy) !== link.fingerprint ||
+    (legacy && data.middleName && proposedMiddleName !== undefined && data.middleName !== proposedMiddleName)) {
+    throw new ContactError(409, 'This contact changed in Google. Open Settings → Google Contacts → Sync now to review it.');
+  }
+}
+
+export function syncedGoogleLink(config: Config, group: string, person: GooglePerson, legacy = false) {
+  const data = readPerson(person);
+  if (typeof data === 'string' || !resourcePattern.test(person.resourceName)) return undefined;
+  return linkFor(config, group, person.resourceName, data, legacy);
+}
+
+export function checkLabelLink(config: Config, active: string | undefined, link: Link | undefined | null) {
+  if (link && (link.scope !== scopeOf(config) || link.group !== active)) {
+    throw new ContactError(409, 'This customer belongs to a different Google label or account. Review the selection in Settings.');
+  }
+}
+
+export async function contactLabels(config: Config) {
+  const call = await googleContactClient(config);
+  const labels: Pick<Group, 'resourceName' | 'name' | 'memberCount'>[] = [];
+  let pageToken = '';
+  do {
+    const query = new URLSearchParams({ pageSize: '1000' });
+    if (pageToken) query.set('pageToken', pageToken);
+    const result = await call<{ contactGroups?: Group[]; nextPageToken?: string }>('contactGroups?' + query);
+    for (const group of result.contactGroups ?? []) {
+      if (group.groupType === 'USER_CONTACT_GROUP') labels.push({ resourceName: group.resourceName, name: group.name, memberCount: group.memberCount ?? 0 });
+    }
+    pageToken = result.nextPageToken ?? '';
+  } while (pageToken);
+  return { labels: labels.sort((a, b) => a.name.localeCompare(b.name)), active: await labelConnection(config) };
+}
+
+async function reviewLabel(config: Config, group: string) {
+  const call = await googleContactClient(config);
+  const label = await call<Group>(group + '?maxMembers=' + limit + '&groupFields=name,groupType,memberCount');
+  if (label.groupType !== 'USER_CONTACT_GROUP') throw new ContactError(400, 'Choose a label you created in Google Contacts.');
+  const resources = [...new Set(label.memberResourceNames ?? [])].sort();
+  if (resources.length !== (label.memberCount ?? 0) || resources.some(resource => !resourcePattern.test(resource))) {
+    throw new ContactError(409, 'Google did not return every member of this label. Try again or use a label with at most 2,000 contacts.');
+  }
+  const people = new Map<string, GooglePerson>();
+  const batches = Array.from({ length: Math.ceil(resources.length / 100) }, (_, index) => resources.slice(index * 100, (index + 1) * 100));
+  for (let index = 0; index < batches.length; index += 4) {
+    const results = await Promise.all(batches.slice(index, index + 4).map(async batch => {
+      const query = new URLSearchParams({ personFields: googleFields, sources: 'READ_SOURCE_TYPE_CONTACT' });
+      for (const resource of batch) query.append('resourceNames', resource);
+      return call<{ responses?: { requestedResourceName: string; person?: GooglePerson }[] }>('people:batchGet?' + query);
+    }));
+    for (const result of results) for (const row of result.responses ?? []) {
+      if (row.person?.resourceName === row.requestedResourceName) people.set(row.requestedResourceName, row.person);
+    }
+  }
+  const scope = scopeOf(config);
+  const candidates = resources.map(resource => {
+    const person = people.get(resource);
+    const markerId = person?.clientData?.find(item => item.key === marker)?.value;
+    const data = person ? readPerson(person) : 'Google could not load this contact. Try again.';
+    return { resource, markerId, data, name: typeof data === 'string' ? person?.names?.[0]?.displayName ?? 'Google contact' : contactFullName(data) };
+  });
+  const phoneCounts = new Map<string, number>();
+  const allPhones = new Set<string>();
+  for (const person of people.values()) {
+    const phones = new Set((person.phoneNumbers ?? []).map(number => parseIndianPhone(number.canonicalForm ?? number.value)).filter(Boolean) as string[]);
+    for (const phone of phones) {
+      allPhones.add(phone);
+      phoneCounts.set(phone, (phoneCounts.get(phone) ?? 0) + 1);
+    }
+  }
+  const values = [...allPhones];
+  const customers = await CustomerModel.find({ $or: [{ 'googleLink.scope': scope, 'googleLink.group': group },
+    { 'googleLink.scope': scope, 'googleLink.resource': { $in: resources } },
+    { _id: { $in: candidates.flatMap(item => item.markerId?.startsWith('guest-') ? [item.markerId] : []) } },
+    { phone: { $in: values } }, { 'companions.phone': { $in: values } }] })
+    .select('_id name middleName surname phone contactNote companions googleLink revision').lean();
+  const byGoogle = new Map(customers.filter(row => row.googleLink?.scope === scope).map(row => [row.googleLink!.resource, row]));
+  const byId = new Map(customers.map(row => [row._id, row]));
+  const byPhone = new Map<string, Set<string>>();
+  for (const row of customers) for (const phone of [row.phone, ...row.companions.map(person => person.phone)]) {
+    if (!phone) continue;
+    if (!byPhone.has(phone)) byPhone.set(phone, new Set());
+    byPhone.get(phone)!.add(row._id);
+  }
+  const entries = candidates.map(candidate => {
+    const { resource, name, markerId, data } = candidate;
+    const linked = byGoogle.get(resource);
+    const existing = linked ?? (markerId ? byId.get(markerId) : undefined);
+    const failure = (issue: string) => ({ resource, name, phone: typeof data === 'string' ? '' : data.phone, status: 'review' as const, issue });
+    let row: Review;
+    if (markerId?.startsWith('companion-')) row = failure('Already managed as an additional contact in Sweet Rascal.');
+    else if (typeof data === 'string') row = failure(data);
+    else if (existing?.googleLink && (existing.googleLink.scope !== scope || existing.googleLink.resource !== resource)) row = failure('This CRM customer is linked to another Google contact.');
+    else {
+      const phones = [data.phone, ...data.extra.map(item => item.phone)];
+      if (phones.some(phone => (phoneCounts.get(phone) ?? 0) > 1 || [...(byPhone.get(phone) ?? [])].some(id => id !== existing?._id))) {
+        row = failure('A phone number is shared with another contact. Review the match before importing.');
+      } else if (existing && existing.googleLink?.group !== group &&
+        customerFingerprint(existing, existing.middleName == null) !== contactFingerprint(data, existing.middleName == null)) {
+        row = failure('An existing CRM customer has different contact details. Review before linking.');
+      } else row = { resource, name, phone: data.phone, status: existing?.googleLink?.group === group ? 'linked' : 'ready' };
+    }
+    return { row, data, existing };
+  });
+  return { label, entries, customers };
+}
+
+export async function labelAction(config: Config, action: 'preview' | 'import' | 'pull', payload: unknown, actor: string) {
+  const value = payload as { group?: unknown; ticket?: unknown } | null;
+  const active = await labelConnection(config);
+  const group = action === 'pull' ? active?.group : value?.group;
+  if (typeof group !== 'string' || !groupPattern.test(group)) throw new ContactError(400, 'Choose a Google Contacts label first.');
+  const scope = scopeOf(config);
+  const reviewed = await reviewLabel(config, group);
+  const { entries, label, customers } = reviewed;
+  const ready = entries.filter(entry => entry.row.status === 'ready');
+  const digest = fingerprint(ready.map(({ row, data, existing }) => [row.resource, data, existing?._id, existing?.revision]));
+  if (action === 'preview') return { name: label.name, rows: entries.map(entry => entry.row), ticket: sign(config, { scope, group, digest, exp: Date.now() + 600_000 }) };
+  let changed = 0;
+  const issues: Review[] = [];
+  const now = new Date().toISOString();
+  if (action === 'import') {
+    const ticket = verify<PreviewTicket>(config, typeof value?.ticket === 'string' ? value.ticket : undefined);
+    if (!ticket || ticket.group !== group || ticket.scope !== scope || ticket.digest !== digest) {
+      throw new ContactError(409, 'The preview expired or contacts changed. Preview the label again before importing.');
+    }
+  }
+  const relevant = action === 'import' ? ready : entries.filter(entry => entry.existing?.googleLink?.group === group);
+  for (const { row, data, existing } of relevant) {
+    if (row.status === 'review' || typeof data === 'string') { issues.push(row); continue; }
+    const link = linkFor(config, group, row.resource, data);
+    if (action === 'pull' && existing?.googleLink?.fingerprint === link.fingerprint) continue;
+    const oldLink = existing?.googleLink;
+    const legacy = oldLink ? legacyContactFingerprint(oldLink) : false;
+    if (action === 'pull' && existing && (customerFingerprint(existing, legacy) !== oldLink?.fingerprint ||
+      (legacy && existing.middleName != null && existing.middleName !== data.middleName)) && customerFingerprint(existing) !== link.fingerprint) {
+      issues.push({ ...row, status: 'review', issue: 'Both Google and Sweet Rascal have edits. Compare them before saving either version.' });
+      continue;
+    }
+    const { extra, ...fields } = data;
+    const companions = [...(existing?.companions ?? []).filter(person => companionGoogleMode(person) !== 'grouped'),
+      ...extra.map(person => ({ ...person, id: existing?.companions.find(old => companionGoogleMode(old) === 'grouped' && old.phone === person.phone)?.id ?? 'companion-' + randomUUID(), googleMode: 'grouped' as const }))];
+    if (companions.length > 10) { issues.push({ ...row, status: 'review', issue: 'This update would exceed the CRM’s 10 additional contacts.' }); continue; }
+    const values = { ...fields, companions, nameKey: contactFullName(fields).toLocaleLowerCase('en-IN'), sync: 'Synced' as const, syncConfirmedAt: now, googleLink: link, changedBy: actor };
+    if (existing) {
+      const result = await CustomerModel.updateOne({ _id: existing._id, revision: existing.revision },
+        { $set: values, $unset: { syncIssue: 1 }, $inc: { revision: 1 } });
+      if (!result.matchedCount) { issues.push({ ...row, status: 'review', issue: 'The CRM customer changed during sync. Try again.' }); continue; }
+    } else {
+      await CustomerModel.create({ ...values, _id: 'guest-' + randomUUID(), assigned: 'Owner' });
+    }
+    changed += 1;
+  }
+  if (action === 'pull') {
+    const members = new Set(entries.map(entry => entry.row.resource));
+    for (const customer of customers) if (customer.googleLink?.scope === scope && customer.googleLink.group === group && !members.has(customer.googleLink.resource)) {
+      issues.push({ resource: customer.googleLink.resource!, name: contactFullName(customer), phone: customer.phone,
+        status: 'review', issue: 'This contact was removed from the label or deleted in Google. The CRM record was kept.' });
+    }
+  }
+  await IntegrationModel.updateOne({ _id: config.integrationKey }, { $set: { labelScope: scope, labelGroup: group, lastLabelSync: now } });
+  return { group, changed, pending: action === 'pull' ? ready.length : 0, issues, lastSync: now };
+}

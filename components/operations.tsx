@@ -220,7 +220,9 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     const syncPhones = [phone, ...syncing.map(item => indianPhoneDigits(item.phone))].filter(Boolean);
     if (new Set(syncPhones).size !== syncPhones.length) return 'Use each mobile number only once when syncing to Google.';
     const saved: Guest = {
-      id: customerId.current ??= recordId('guest'), name, surname: surnameValue(form, 'surname', guest?.surname), phone,
+      id: customerId.current ??= recordId('guest'), name,
+      middleName: fieldValue(form, 'middleName') || (guest?.middleName == null ? undefined : ''),
+      surname: surnameValue(form, 'surname', guest?.surname), phone,
       revision: guest?.revision, shared: form.has('shared'),
       contactNote: fieldValue(form, 'contactNote'),
       notes: role === 'Owner' ? fieldValue(form, 'notes') : guest?.notes ?? '',
@@ -235,6 +237,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     finally { saving.current = false; }
   }}>
     <Field label="First name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
+    <Field label="Middle name (optional)"><input name="middleName" autoComplete="additional-name" maxLength={120} defaultValue={guest?.middleName ?? ''} /></Field>
     <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} />
     <Field label="Mobile number"><input name="phone" type="tel" maxLength={24} placeholder="10-digit number" defaultValue={guest?.phone} /></Field>
     <label className="check-field wide"><input type="checkbox" name="shared" /> This number is shared with another customer</label>

@@ -27,6 +27,7 @@ const companionSchema = new Schema({
 }, { _id: false });
 const customerSchema = new Schema({
   _id: { type: String, required: true }, name: { type: String, required: true },
+  middleName: { type: String },
   surname: { type: String },
   nameKey: { type: String, required: true }, phone: { type: String, default: '' },
   notes: { type: String, default: '' }, contactNote: { type: String, default: '' },
@@ -34,11 +35,17 @@ const customerSchema = new Schema({
   assigned: { type: String, enum: ['Owner', 'Staff'], required: true },
   sync: { type: String, enum: ['Synced', 'Sync pending', 'No phone'], required: true },
   syncConfirmedAt: String, syncIssue: String,
+  googleLink: { type: new Schema({
+    scope: { type: String, required: true }, group: { type: String, required: true },
+    resource: { type: String, required: true }, fingerprint: { type: String, required: true },
+  }, { _id: false }) },
   revision: { type: Number, default: 0 }, changedBy: { type: String, required: true },
 }, options);
 customerSchema.index({ nameKey: 1, _id: 1 });
 customerSchema.index({ phone: 1, _id: 1 });
 customerSchema.index({ updatedAt: -1, _id: -1 });
+customerSchema.index({ 'googleLink.scope': 1, 'googleLink.group': 1 });
+customerSchema.index({ 'companions.phone': 1 });
 
 const businessSchema = new Schema({
   _id: { type: String, required: true },
@@ -50,6 +57,7 @@ const businessSchema = new Schema({
 }, options);
 const integrationSchema = new Schema({
   _id: { type: String, required: true }, encrypted: { type: String, required: true },
+  labelScope: String, labelGroup: String, lastLabelSync: String,
 }, options);
 const lockSchema = new Schema({
   _id: { type: String, required: true }, owner: { type: String, required: true }, expiresAt: { type: Date, required: true },

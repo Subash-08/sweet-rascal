@@ -335,9 +335,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 .basket-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .order-admin { margin-top: 16px; }
 .pay-methods { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 14px; }
-.gst-review-field { display: grid; gap: 8px; min-width: 0; margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.gst-review-field legend { font-weight: 700; padding-inline: 4px; }
-.gst-review-field .hint { margin: 0; }
+.gst-review-field { margin-top: 12px; }
 .pay-methods button { display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; border: 1px solid var(--line); min-height: 44px; font-weight: 700; }
 .pay-methods .selected { background: var(--accent-soft); border-color: #d5998e; color: var(--accent); }
 .payment-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; border-top: 1px solid var(--line); }

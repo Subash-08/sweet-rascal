@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Download, ExternalLink, MessageCircle, Pencil, Printer } from 'lucide-react';
 import { methods, type Bill, type Payment, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals, visitTotals } from '../lib/demo';
-import { Dialog, Title } from './ui';
+import { Dialog, Field, Title } from './ui';
 import { HeartMark } from './heart-mark';
 import { BillCorrectionDialog, type BillCorrection } from './bill-correction';
 import { workspaceRequest } from '../lib/workspace-client';
@@ -87,6 +87,38 @@ function InvoiceReverse() {
     </div>
     <p className="sr-invoice-signoff"><strong>With warm regards,</strong></p>
     <p className="sr-invoice-signoff">{chefName}<br />+91 94437 00000</p>
+  </section>;
+}
+
+export function InvoiceBackPrint() {
+  const [copies, setCopies] = useState('1');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const sheet = useRef<HTMLElement>(null);
+  const printing = useRef(false);
+  return <section className="panel settings-panel section-spacing">
+    <h2>A4 printing</h2>
+    <p className="hint">Print the guest letter on blank sheets. In the print dialog, choose All pages, one copy and single-sided printing. Use Print front only in Bills when you reuse those sheets.</p>
+    <form onSubmit={async event => {
+      event.preventDefault();
+      if (!sheet.current || printing.current) return;
+      printing.current = true;
+      setBusy(true);
+      setError('');
+      try {
+        const { downloadInvoicePdf } = await import('../lib/invoice-pdf');
+        await downloadInvoicePdf(sheet.current, '', { backCopies: Number(copies) });
+      } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not prepare the back-side letter.'); }
+      finally { printing.current = false; setBusy(false); }
+    }}>
+      <Field label="Number of copies"><input type="number" min={1} max={100} step={1} required value={copies}
+        onChange={event => setCopies(event.target.value)} disabled={busy} /></Field>
+      <div className="row section-spacing">
+        <button type="submit" className="btn primary" disabled={busy}><Printer size={16} />{busy ? 'Preparing print…' : 'Print back side only'}</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+    <div hidden><article className="sr-invoice-sheet" data-ink="mono" ref={sheet}><InvoiceReverse /></article></div>
   </section>;
 }
 
@@ -289,7 +321,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
   const number = whatsappNumber(bill.order.guestPhone ?? '');
   const message = `Hello, here is your bill ${bill.id} from ${bill.business.name}. Thank you for your order!`;
   if (original) return <BillPreview bill={original} table={table} close={() => setOriginal(undefined)} backLabel="Back to current bill" canVoid={false} onVoid={() => {}} />;
-  async function download(print = false) {
+  async function download(output: 'download' | 'print-both' | 'print-front' = 'download') {
     if (downloadLock.current) return;
     const sheet = preview.current?.querySelector<HTMLElement>('.sr-invoice-sheet');
     if (!sheet) return;
@@ -298,7 +330,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
     setDownloadError('');
     try {
       const { downloadInvoicePdf } = await import('../lib/invoice-pdf');
-      await downloadInvoicePdf(sheet, bill.id, print);
+      await downloadInvoicePdf(sheet, bill.id, output);
     } catch (error) { setDownloadError(error instanceof Error ? error.message : 'PDF could not be prepared. Try Print A4.'); }
     finally { downloadLock.current = false; setDownloading(false); }
   }
@@ -318,7 +350,8 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
             <button className="icon-button" type="button" aria-label="Change WhatsApp number" onClick={() => setShareOpen(true)}><Pencil size={16} /></button>
           </div> : <button className="btn secondary" type="button" onClick={() => setShareOpen(true)}><MessageCircle size={16} /> WhatsApp</button>)}
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download()}><Download size={16} /> {downloading ? 'Preparing PDF…' : 'Download PDF'}</button>
-          <button className="btn primary" type="button" disabled={downloading} onClick={() => void download(true)}><Printer size={16} /> Print A4</button>
+          <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download('print-both')}><Printer size={16} /> Print A4</button>
+          <button className="btn primary" type="button" disabled={downloading} onClick={() => void download('print-front')}><Printer size={16} /> Print front only</button>
         </>} />
       </div>
       {downloadError && <p className="sr-invoice-controls error" role="alert">{downloadError}</p>}

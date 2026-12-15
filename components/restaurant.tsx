@@ -14,7 +14,7 @@ import { CustomerSearch } from './customer-search';
 import { type Bill, type Database, type Discount, type Guest, type Line, type OrderEvent, type Page, type Payment, type Role, type Visit, discountAmount, emptyVisit, googleContactsForGuest, initialData, isRetiredSampleGuest, isSampleGuest, mealSessionAt, occupiesTable, payable, refundableBalance, refundTotal, roleNames, rolePages, roles, serviceDay, sumPayments, totals, visitTotals } from '../lib/demo';
 import { Brand, Dialog, Empty, Field, Form, SearchInput, Title } from './ui';
 import { Checkout, OrderEditor } from './billing';
-import { BillPreview } from './invoice';
+import { BillPreview, InvoiceBackPrint } from './invoice';
 import { BillingDesk, Activity } from './desk';
 import { BillList, Dashboard, guestLabel, tableName } from './overview';
 import { Reports } from './reports';
@@ -776,7 +776,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     case 'Settings': body = <>{role === 'Owner' ? <><Settings business={data.business} update={update} notify={setMessage} persist={connected ? async business => {
       const result = await workspaceRequest('business', { method: 'POST', body: JSON.stringify({ ...business, revision: business.revision ?? 0 }) });
       return result.business;
-    } : undefined} /><GoogleContactsAccess ownerView /></> : <Title title="Settings" subtitle="Manage this device and your session." />}
+    } : undefined} /><InvoiceBackPrint /><GoogleContactsAccess ownerView manageLabels /></> : <Title title="Settings" subtitle="Manage this device and your session." />}
       <section className="panel settings-panel account-settings" aria-labelledby="account-actions-title">
         <h2 id="account-actions-title">Device and session</h2>
         <div className="title-actions"><InstallApp {...appInstallation} />

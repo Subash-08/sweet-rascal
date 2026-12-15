@@ -4,7 +4,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Smartphone } from 'lucide-react';
 import { Field } from './ui';
 
-type Status = { configured: boolean; access?: 'owner' | 'staff' | null; connected?: boolean; account?: string; appAuth?: boolean; reason?: 'storage' | 'storage-unavailable' };
+type ActiveLabel = { group: string; lastSync?: string };
+type Status = { configured: boolean; access?: 'owner' | 'staff' | null; connected?: boolean; account?: string; appAuth?: boolean;
+  active?: ActiveLabel; dailyScheduled?: boolean; reason?: 'storage' | 'storage-unavailable' };
 const endpoint = '/api/google-contacts';
 
 export async function contactRequest(action: string, data: object = {}) {
@@ -14,7 +16,101 @@ export async function contactRequest(action: string, data: object = {}) {
   return payload;
 }
 
-export function GoogleContactsAccess({ ownerView }: { ownerView: boolean }) {
+type Label = { resourceName: string; name: string; memberCount: number };
+type LabelRow = { resource: string; name: string; phone: string; status: 'ready' | 'linked' | 'review'; issue?: string };
+type LabelPreview = { name: string; rows: LabelRow[]; ticket: string };
+
+function GoogleLabelSync({ initialActive, initialDailyScheduled }: { initialActive?: ActiveLabel; initialDailyScheduled?: boolean }) {
+  const [labels, setLabels] = useState<Label[]>();
+  const [group, setGroup] = useState('');
+  const [active, setActive] = useState(initialActive);
+  const [dailyScheduled, setDailyScheduled] = useState(initialDailyScheduled);
+  const [preview, setPreview] = useState<LabelPreview>();
+  const [issues, setIssues] = useState<LabelRow[]>([]);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ready = preview?.rows.filter(row => row.status === 'ready').length ?? 0;
+  const linked = preview?.rows.filter(row => row.status === 'linked').length ?? 0;
+
+  async function run(action: 'labels' | 'label-preview' | 'label-import' | 'label-pull') {
+    setBusy(true);
+    setStatus('');
+    setError('');
+    setIssues([]);
+    try {
+      if (action === 'labels') {
+        const result = await contactRequest(action);
+        setLabels(result.labels);
+        setPreview(undefined);
+        setActive(result.active);
+        setDailyScheduled(result.dailyScheduled === true);
+        setGroup(result.active?.group ?? (result.labels.length === 1 ? result.labels[0].resourceName : ''));
+      } else if (action === 'label-preview') {
+        setPreview(undefined);
+        setPreview(await contactRequest(action, { group }));
+      } else {
+        const result = action === 'label-import' ? await contactRequest(action, { group, ticket: preview?.ticket }) : await contactRequest(action);
+        setActive({ group: result.group, lastSync: result.lastSync });
+        setIssues(result.issues);
+        setPreview(undefined);
+        setStatus(action === 'label-import'
+          ? `Imported or linked ${result.changed} contacts.`
+          : `Updated ${result.changed} linked contacts.${result.pending ? ' Preview the label to import ' + result.pending + ' new or unlinked contacts.' : ''}`);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not complete the label sync.');
+    } finally { setBusy(false); }
+  }
+
+  const activeName = labels?.find(label => label.resourceName === active?.group)?.name;
+  return <section className="section-spacing" aria-label="Google contact label sync" aria-busy={busy}>
+    <h3>Sync a Google label</h3>
+    <p className="hint">{active ? 'Sync now fetches and saves updates to linked customers immediately.' : 'Load Google labels and import a label to enable Sync now.'}
+      {active && dailyScheduled && ' The daily check is scheduled for 6:30 am IST.'}</p>
+    {active && (activeName || active.lastSync) && <p className="hint">
+      {activeName && 'Active label: ' + activeName}
+      {activeName && active.lastSync && ' · '}
+      {active.lastSync && 'Last checked ' + new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(active.lastSync)) + ' IST'}
+    </p>}
+    <div className="row section-spacing">
+      <button type="button" className="btn primary" disabled={busy || !active} onClick={() => void run('label-pull')}>Sync now</button>
+      <button type="button" className="btn secondary" disabled={busy} onClick={() => void run('labels')}>{labels ? 'Reload labels' : 'Load Google labels'}</button>
+    </div>
+    {labels && <>
+      <Field label="Google Contacts label"><select value={group} disabled={busy} onChange={event => {
+        setGroup(event.target.value); setPreview(undefined); setIssues([]); setError(''); setStatus('');
+      }}>
+        <option value="">Choose a label</option>
+        {labels.map(label => <option key={label.resourceName} value={label.resourceName}>{label.name} ({label.memberCount})</option>)}
+      </select></Field>
+      {!labels.length && <p className="hint">Create a label in Google Contacts, then reload this list.</p>}
+      <div className="row section-spacing">
+        <button type="button" className="btn secondary" disabled={busy || !group} onClick={() => void run('label-preview')}>Preview label</button>
+      </div>
+    </>}
+    {preview && <section className="section-spacing">
+      <h4>{preview.name} import preview</h4>
+      <p>{ready} ready · {linked} linked · {preview.rows.length - ready - linked} need review</p>
+      <details open={preview.rows.length <= 25}><summary>Review contacts</summary><ul>
+        {preview.rows.map(row => <li key={row.resource}><strong>{row.name}</strong>{row.phone && ' · +91 ' + row.phone}
+          {' · '}{row.issue ?? (row.status === 'ready' ? 'Ready' : 'Already linked')}</li>)}
+      </ul></details>
+      {active && active.group !== group && <p className="hint">Importing switches the active label. Previous CRM records are kept.</p>}
+      <button type="button" className="btn primary" disabled={busy || (!ready && !linked)} onClick={() => void run('label-import')}>
+        {ready ? `Import ${ready} ${ready === 1 ? 'contact' : 'contacts'}` : 'Use this label'}
+      </button>
+    </section>}
+    {busy && <p className="hint" role="status">Checking Google Contacts…</p>}
+    {status && <p role="status">{status}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {issues.length > 0 && <details open className="section-spacing"><summary>{issues.length} contacts need review</summary><ul>
+      {issues.map(row => <li key={row.resource}><strong>{row.name}</strong> · {row.issue}</li>)}
+    </ul></details>}
+  </section>;
+}
+
+export function GoogleContactsAccess({ ownerView, manageLabels = false }: { ownerView: boolean; manageLabels?: boolean }) {
   const [status, setStatus] = useState<Status>();
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -59,6 +155,8 @@ export function GoogleContactsAccess({ ownerView }: { ownerView: boolean }) {
           {!status.appAuth && <button className="btn secondary" disabled={busy} onClick={() => void act('lock')}>Lock contact sync here</button>}
         </div>
         {ownerView && status.access !== 'owner' && <p className="hint">To connect or change the account, lock this browser and unlock it with the owner code.</p>}
+        {manageLabels && status.appAuth && status.connected && status.access === 'owner' &&
+          <GoogleLabelSync key={status.account} initialActive={status.active} initialDailyScheduled={status.dailyScheduled} />}
       </> : <form onSubmit={event => void act('unlock', event)}>
         <Field label="Contact sync access code"><input type="password" autoComplete="off" maxLength={256} required value={code} onChange={event => setCode(event.target.value)} /></Field>
         <p className="hint">{ownerView ? 'Use the owner code to connect the restaurant Google account.' : 'Ask the owner for the staff code. You don’t need the restaurant’s Google password.'}</p>

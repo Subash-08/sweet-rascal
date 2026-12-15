@@ -1,8 +1,14 @@
 import { jsPDF } from 'jspdf';
 import { getFontEmbedCSS, toCanvas } from 'html-to-image';
 
-/** Lay out the existing invoice at paper width before rendering each A4 page. */
-export async function downloadInvoicePdf(source: HTMLElement, billId: string, print = false) {
+type InvoiceOutput = 'download' | 'print-both' | 'print-front' | { backCopies: number };
+
+/** Lay out the invoice or guest letter at paper width before rendering the A4 pages. */
+export async function downloadInvoicePdf(source: HTMLElement, billId: string, output: InvoiceOutput = 'download') {
+  const backCopies = typeof output === 'object' ? output.backCopies : 0;
+  if (typeof output === 'object' && (!Number.isInteger(backCopies) || backCopies < 1 || backCopies > 100)) {
+    throw new Error('Enter a whole number from 1 to 100.');
+  }
   const frame = document.createElement('iframe');
   frame.title = 'Preparing invoice PDF';
   frame.setAttribute('aria-hidden', 'true');
@@ -90,10 +96,11 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
         if (!fits()) throw new Error('A bill section is too long to fit on A4. Shorten the guest details or footer and try again.');
       }
     }
-    newPage();
     const reverse = source.querySelector('.sr-invoice-reverse');
+    if (backCopies && !reverse) throw new Error('Could not find the back-side letter.');
+    if (!backCopies) newPage();
     for (const section of Array.from(source.children)) {
-      if (section === reverse) continue;
+      if (backCopies || section === reverse) continue;
       if (section.tagName !== 'TABLE') { appendBlock(section); continue; }
       const original = section as HTMLTableElement;
       function newTable() {
@@ -131,9 +138,9 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
       }
     }
     // Add ruled boxes only after pagination, using space already reserved above the closing block.
-    const lastPage = pages.at(-1)!;
-    const closing = lastPage.querySelector<HTMLElement>('.sr-invoice-closing');
-    if (closing) {
+    const lastPage = pages.at(-1);
+    const closing = lastPage?.querySelector<HTMLElement>('.sr-invoice-closing');
+    if (lastPage && closing) {
       const bottomSpace = height - (closing.getBoundingClientRect().bottom - lastPage.getBoundingClientRect().top);
       const lastTable = lastPage.querySelector<HTMLTableElement>('.sr-invoice-items');
       if (lastTable && bottomSpace >= 24) {
@@ -153,24 +160,38 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, pr
         closing.classList.add('sr-invoice-closing-detached');
       }
     }
-    if (reverse) {
+    const moveTurnOver = output === 'print-front' && pages.length > 1;
+    const turnover = moveTurnOver ? closing?.querySelector('.sr-invoice-turn-over') : undefined;
+    const turnoverText = turnover?.textContent?.trim();
+    turnover?.remove();
+    if (reverse && output !== 'print-front') {
       newPage(false);
       page!.append(reverse.cloneNode(true));
       if (!fits()) throw new Error('The reverse side does not fit on one A4 page.');
     }
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-    pdf.setProperties({ title: 'Sweet Rascal bill ' + billId });
+    pdf.setProperties({ title: backCopies ? 'Sweet Rascal guest letter' : 'Sweet Rascal bill ' + billId });
     for (const [index, paper] of pages.entries()) {
       if (index) pdf.addPage('a4', 'portrait');
       const canvas = await toCanvas(paper, { pixelRatio: 3, backgroundColor: '#ffffff', fontEmbedCSS, width: 710, height });
-      pdf.addImage(canvas, 'PNG', 11, 10, 188, height * 188 / 710);
+      const imageAlias = backCopies ? 'guest-letter' : undefined;
+      pdf.addImage(canvas, 'PNG', 11, 10, 188, height * 188 / 710, imageAlias);
+      if (index === 0 && turnoverText) {
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(14);
+        pdf.text(turnoverText, 105, 278, { align: 'center' });
+      }
+      for (let copy = 1; copy < backCopies; copy++) {
+        pdf.addPage('a4', 'portrait');
+        pdf.addImage(canvas, 'PNG', 11, 10, 188, height * 188 / 710, imageAlias);
+      }
       canvas.width = 0;
       canvas.height = 0;
     }
-    if (print) {
+    if (output !== 'download') {
       const url = URL.createObjectURL(pdf.output('blob'));
       const printable = document.createElement('iframe');
-      printable.title = 'Print A4 invoice';
+      printable.title = backCopies ? 'Print A4 guest letter' : 'Print A4 invoice';
       Object.assign(printable.style, { position: 'fixed', width: '1px', height: '1px', bottom: '0', border: '0' });
       printable.onload = () => { printable.contentWindow?.focus(); printable.contentWindow?.print(); };
       printable.src = url;
