@@ -8,10 +8,11 @@ import { accountEmailInput, businessInput, customerInput } from '../../../../lib
 import { indianPhoneDigits, phoneCharacters } from '../../../../lib/indian-phone';
 import { contactFullName, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog } from '../../../../lib/server/operations';
-import { exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
+import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
 import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
+import { cookieName as googleAccessCookie, stateCookie as googleFlowCookie } from '../../../../lib/google-contacts-server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -75,7 +76,9 @@ export async function GET(request: NextRequest, context: Context) {
       const [settings, operations] = await Promise.all([business(), loadOperations(user)]);
       return json({ configured: true, user, business: businessDto(settings!), operations });
     }
-    const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export' || action === 'gst-report' || action === 'gst-export');
+    const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export' || action === 'gst-report' || action === 'gst-export' || action === 'daily-report' || action === 'daily-report-export');
+    if (action === 'daily-report') return json(await dailyReport(request.nextUrl.searchParams.get('day') || serviceDay(), user));
+    if (action === 'daily-report-export') return await exportDailyReport(request.nextUrl.searchParams.get('day') || serviceDay(), request.nextUrl.searchParams.get('format') ?? '', user, request.signal);
     if (action === 'gst-report') return json(await gstReport(request.nextUrl.searchParams));
     if (action === 'gst-export') return await exportGst(request.nextUrl.searchParams, request.signal);
     if (action === 'customer-export') {
@@ -212,6 +215,9 @@ export async function POST(request: NextRequest, context: Context) {
       if (raw) await SessionModel.deleteOne({ _id: tokenHash(raw) });
       const response = json({ ok: true });
       response.cookies.set(sessionCookie, '', { ...cookieOptions(), maxAge: 0 });
+      for (const name of [googleAccessCookie, googleFlowCookie]) {
+        response.cookies.set(name, '', { ...cookieOptions(), path: '/api/google-contacts', maxAge: 0 });
+      }
       return response;
     }
     const user = await requireUser(action === 'business' || action === 'users' || action === 'link-billed-customer');

@@ -5,28 +5,26 @@
   container: order-workspace / inline-size;
 }
 
-.ow-hero {
-  padding: clamp(16px, 3vw, 28px);
+.ow-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 410px);
+  align-items: center;
+  gap: 12px;
+  padding: clamp(12px, 2vw, 22px);
   border-radius: var(--radius);
-  background:
-    radial-gradient(ellipse at 96% 10%, #a53b27b8, transparent 48%),
+  background: radial-gradient(ellipse at 96% 10%, #a53b27b8, transparent 48%),
     repeating-linear-gradient(149deg, transparent 0 24px, #ff957708 24px 26px),
     linear-gradient(116deg, #3c1519, #711f22 70%, #8d2a20);
   color: white;
 }
-
-.ow-hero .page-title { margin-bottom: 14px; }
-.ow-hero .page-title h1 { color: white; }
-.ow-hero .page-title p { color: #f8ddd4; }
-.ow-statuses { display: flex; flex-wrap: wrap; gap: 6px; }
-
-.ow-context {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  align-items: end;
-  gap: 12px;
-  padding: 15px;
-}
+.ow-context .page-title { margin: 0; }
+.ow-context .page-title h1 { color: white; }
+.ow-context .page-title p { color: #f8ddd4; }
+.ow-context-actions { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 10px; }
+.ow-context-actions select { color: var(--ink); }
+.ow-dish-feedback { position: fixed; z-index: 24; inset: auto 18px 22px auto; max-width: calc(100vw - 36px); pointer-events: none; }
+.ow-dish-feedback span { display: flex; align-items: center; gap: 7px; padding: 9px 13px; border-radius: 9px; background: #226043; color: white; font-weight: 650; box-shadow: 0 3px 12px #173e323a; }
+.ow-dish-feedback svg { flex: none; }
 
 .ow-steps { display: flex; flex-wrap: wrap; gap: 8px; }
 .ow-steps [aria-pressed="true"] {
@@ -197,9 +195,10 @@
 }
 @media (max-width: 930px) {
   .ow-mobile-bar { bottom: calc(60px + env(safe-area-inset-bottom)); }
+  .ow-dish-feedback { bottom: calc(136px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 580px) {
-  .ow-context { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 12px; }
+  .ow-context { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .ow-context select { font-size: .9rem; }
 }
 @media (max-width: 640px) {

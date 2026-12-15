@@ -10,9 +10,14 @@ import { Badge, DataTable, Empty, Field, Title, type Column } from './ui';
 import { TicketCard } from './ticket-card';
 import { WorkspaceSkeleton } from './workspace-skeleton';
 import { GstReport } from './gst-report';
+import { ReportDatePresets } from './report-date-presets';
+import { DailyReport } from './daily-report';
+import { ReportTabs } from './report-tabs';
+import { ReportFilterButton, ReportFilterChips, ReportFilterDrawer } from './report-filter-drawer';
 import '../app/history.css';
 
 const statuses = ['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'];
+const refundTypes = [{ value: 'refund', label: 'Refund without cancellation' }, { value: 'cancellation', label: 'Cancelled bill' }];
 const sorts: { value: HistorySort; label: string }[] = [
   { value: 'newest', label: 'Newest first' }, { value: 'oldest', label: 'Oldest first' },
   { value: 'amount-desc', label: 'Amount: high to low' }, { value: 'amount-asc', label: 'Amount: low to high' },
@@ -34,7 +39,8 @@ type HistoryProps = {
 export function ConnectedHistory(props: HistoryProps) {
   const tab = useSearchParams().get('tab');
   if (props.resource === 'sales' && props.role === 'Owner' && tab === 'gst') return <GstReport onBill={props.onBill} refresh={props.refresh} />;
-  return <HistoryView {...props} />;
+  if (props.resource === 'sales' && props.role === 'Owner' && tab === 'daily') return <DailyReport onBill={props.onBill} onOrder={props.onOrder} refresh={props.refresh} />;
+  return <HistoryView key={props.resource === 'sales' ? tab || 'sales' : props.resource} {...props} />;
 }
 
 function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryProps) {
@@ -50,7 +56,10 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
   const to = staffBills ? today : searchParams.get('to') ?? today;
   const service = searchParams.get('service') ?? 'all';
   const method = active === 'activity' ? 'all' : searchParams.get('method') ?? 'all';
-  const status = active === 'bills' ? searchParams.get('status') ?? 'all' : 'all';
+  const billFilters = active === 'bills' || active === 'sales';
+  const status = billFilters ? searchParams.get('status') ?? 'all' : 'all';
+  const refundType = active === 'refunds' ? searchParams.get('refundType') ?? 'all' : 'all';
+  const staffQuery = active === 'activity' ? searchParams.get('staff') ?? '' : '';
   const requestedSort = searchParams.get('sort') ?? 'newest';
   const sort = active === 'activity' && !['newest', 'oldest'].includes(requestedSort) ? 'newest' : requestedSort;
   const query = searchParams.get('q') ?? '';
@@ -63,18 +72,22 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ key: string; data?: HistoryResponse; error?: string }>();
   const [exportState, setExportState] = useState<{ key: string; busy: boolean; error?: string }>();
+  const [reportFormat, setReportFormat] = useState<'csv' | 'xlsx' | 'pdf'>('xlsx');
   const exportVersion = useRef(0);
 
   const dateError = !validDay(from) || !validDay(to) || from > to ? 'Choose valid dates with the start on or before the end.'
     : (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1 > 366 ? 'Choose a range of 366 days or fewer.' : '';
   const filterError = query.trim().length > 80 ? 'Keep your search to 80 characters or fewer.' : !['all', 'Dine-in', 'Parcel', 'Room guest food'].includes(service) || !['all', ...methods].includes(method) || !statuses.includes(status)
+    || staffQuery.length > 80 || !['all', 'refund', 'cancellation'].includes(refundType)
     || !sorts.some(option => option.value === sort) ? 'A filter in this URL is invalid. Reset filters to continue.' : '';
   const validation = dateError || filterError;
   const params = new URLSearchParams({ resource: active, from, to, service, sort, q: query });
   const customer = searchParams.get('customer');
   if (customer) params.set('customer', customer);
   if (active !== 'activity') params.set('method', method);
-  if (active === 'bills') params.set('status', status);
+  if (billFilters) params.set('status', status);
+  if (refundType !== 'all') params.set('refundType', refundType);
+  if (staffQuery) params.set('staff', staffQuery);
   const exportQuery = params.toString();
   if (active === 'activity') params.set('recent', '1');
   const after = searchParams.get('after'), before = searchParams.get('before');
@@ -121,9 +134,9 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
 
   function reset() {
     setDraft({ base: query, value: '' });
-    update({ from: defaultFrom, to: today, service: null, method: null, status: null, sort: null, q: null, customer: null });
+    update({ from: defaultFrom, to: today, service: null, method: null, status: null, sort: null, q: null, customer: null, staff: null, refundType: null });
   }
-  async function download(format: 'csv' | 'xlsx') {
+  async function download(format: 'csv' | 'xlsx' | 'pdf') {
     if (!data || exporting) return;
     const version = ++exportVersion.current;
     const current = () => exportVersion.current === version;
@@ -172,26 +185,59 @@ function HistoryView({ resource, role, onBill, onOrder, refresh = 0 }: HistoryPr
       />;
   }
   const title = resource === 'sales' ? 'Reports' : labels[resource];
+  const filterChips = [
+    ...(service === 'all' ? [] : [{ label: service, remove: () => update({ service: null }) }]),
+    ...(method === 'all' ? [] : [{ label: method, remove: () => update({ method: null }) }]),
+    ...(status === 'all' ? [] : [{ label: status, remove: () => update({ status: null }) }]),
+    ...(refundType === 'all' ? [] : [{ label: refundTypes.find(item => item.value === refundType)?.label ?? refundType, remove: () => update({ refundType: null }) }]),
+    ...(staffQuery ? [{ label: 'Staff · ' + staffQuery, remove: () => update({ staff: null }) }] : []),
+  ];
   return <div className="connected-history">
-    <Title title={title} subtitle={resource === 'sales' ? 'Filter and download sales, refunds and service activity.' : resource === 'bills' ? 'Find, reprint and share issued bills.' : resource === 'payments' ? 'Review recorded payments and advances.' : 'Follow your team’s service activity.'}
-      action={<><button type="button" className="btn primary" disabled={!data?.items.length || exporting} onClick={() => void download('xlsx')}><Download size={17} aria-hidden="true" />Download Excel</button><button type="button" className="btn secondary" disabled={!data?.items.length || exporting} onClick={() => void download('csv')}>Download CSV</button></>} />
+    <Title title={resource === 'sales' ? labels[active] + ' report' : title} subtitle={active === 'sales' ? 'Review billed sales by invoice date.' : active === 'refunds' ? 'Review amounts returned by refund date.' : resource === 'bills' ? 'Find, reprint and share issued bills.' : resource === 'payments' ? 'Review recorded payments and advances.' : 'Follow your team’s service activity.'}
+      action={resource === 'sales' ? <div className="daily-download">
+        <label><span className="ch-sr-only">Download format</span><select value={reportFormat} disabled={exporting} onChange={event => setReportFormat(event.target.value as typeof reportFormat)}><option value="xlsx">Excel</option><option value="csv">CSV</option><option value="pdf">PDF</option></select></label>
+        <button type="button" className="btn primary" disabled={!data?.total || exporting} onClick={() => void download(reportFormat)}><Download size={17} aria-hidden="true" />Download report</button>
+      </div> : <><button type="button" className="btn primary" disabled={!data?.items.length || exporting} onClick={() => void download('xlsx')}><Download size={17} aria-hidden="true" />Download Excel</button><button type="button" className="btn secondary" disabled={!data?.items.length || exporting} onClick={() => void download('csv')}>Download CSV</button></>} />
     <section className="panel ch-filters" aria-label="History filters">
-      {resource === 'sales' && <div className="chips ch-tabs" aria-label="Report views">{(['sales', 'refunds', 'activity'] as const).map(value => <button type="button" key={value} className={active === value ? 'active' : ''} aria-pressed={active === value}
-        onClick={() => update({ tab: value, ...(value === 'activity' ? { method: null, status: null, sort: ['newest', 'oldest'].includes(sort) ? sort : 'newest' } : { status: null }) })}>{labels[value]}</button>)}
-        {role === 'Owner' && <button type="button" onClick={() => update({ tab: 'gst', review: 'marked', sort: null, status: null, customer: null })}>GST</button>}
-      </div>}
-      <div className="ch-range-bar"><span><CalendarDays size={17} aria-hidden="true" />{validDay(from) && validDay(to) ? `${shortDate(from)} – ${shortDate(to)} · ${from.slice(0, 4)}${from.slice(0, 4) !== to.slice(0, 4) ? '–' + to.slice(0, 4) : ''}` : 'Choose a valid date range'}</span>
-        <button type="button" className="btn secondary ch-filter-toggle" aria-expanded={filtersOpen} aria-controls={filterId} onClick={() => setFiltersOpen(value => !value)}><Filter size={16} aria-hidden="true" />{filtersOpen ? 'Hide Filters' : 'Filters'}</button></div>
+      {resource === 'sales' && role === 'Owner' && <ReportTabs active={active === 'refunds' || active === 'activity' ? active : 'sales'}
+        from={from} to={to} day={to <= today && validDay(to) ? to : today} />}
+      <div className={'ch-range-bar' + (resource === 'sales' ? ' ch-report-controls' : '')}>
+        <span><CalendarDays size={17} aria-hidden="true" />{validDay(from) && validDay(to) ? `${shortDate(from)} – ${shortDate(to)} · ${from.slice(0, 4)}${from.slice(0, 4) !== to.slice(0, 4) ? '–' + to.slice(0, 4) : ''}` : 'Choose a valid date range'}</span>
+        {resource === 'sales' ? <div className="report-filter-actions">
+          <ReportDatePresets today={today} from={from} to={to} onChange={update} onCustom={() => setFiltersOpen(true)} />
+          <ReportFilterButton chips={filterChips} open={filtersOpen} onClick={() => setFiltersOpen(true)} />
+        </div> : <button type="button" className="btn secondary ch-filter-toggle" aria-expanded={filtersOpen} aria-controls={filterId} onClick={() => setFiltersOpen(value => !value)}><Filter size={16} aria-hidden="true" />{filtersOpen ? 'Hide filters' : 'Filters'}</button>}
+      </div>
       <label className="search ch-search"><Search size={18} aria-hidden="true" /><input type="search" name="history-search" autoComplete="off" spellCheck={false} maxLength={80} aria-label="Search history" placeholder={active === 'activity' ? 'Search order, staff or action…' : 'Search bill, guest or reference…'} value={search} onChange={event => setDraft({ base: query, value: event.target.value })} /></label>
-      <div id={filterId} className={'ch-filter-fields' + (filtersOpen ? ' is-open' : '')}>
+      {resource === 'sales' ? <>
+        <ReportFilterChips chips={filterChips} />
+        {filtersOpen && <ReportFilterDrawer initial={{ from, to, service, method, status, refundType, staff: staffQuery }}
+          defaults={{ from: defaultFrom, to: today, service: 'all', method: 'all', status: 'all', refundType: 'all', staff: '' }}
+          close={() => setFiltersOpen(false)} apply={form => {
+            const values = Object.fromEntries(form.entries()) as Record<string, string>;
+            update({ ...values, staff: values.staff?.trim() || null, refundType: values.refundType === 'all' ? null : values.refundType ?? null });
+          }}>{values => <>
+            <div className="report-filter-dates">
+              <Field label="From"><input type="date" name="from" defaultValue={values.from} required autoFocus /></Field>
+              <Field label="To"><input type="date" name="to" defaultValue={values.to} required /></Field>
+            </div>
+            <Field label="Service"><select name="service" defaultValue={values.service}><option value="all">All services</option><option>Dine-in</option><option>Room guest food</option><option>Parcel</option></select></Field>
+            {active !== 'activity' && <Field label={active === 'refunds' ? 'Refund method' : 'Bills paid using'}><select name="method" defaultValue={values.method}><option value="all">All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
+            {active === 'sales' && <Field label="Bill status"><select name="status" defaultValue={values.status}>{statuses.filter(value => value !== 'Voided').map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
+            {active === 'refunds' && <Field label="Refund type"><select name="refundType" defaultValue={values.refundType}><option value="all">All refunds</option>
+              {refundTypes.map(type => <option key={type.value} value={type.value}>{type.label}</option>)}
+            </select></Field>}
+            {active === 'activity' && <Field label="Staff member"><input type="search" name="staff" maxLength={80} placeholder="Filter by staff name…" defaultValue={values.staff} /></Field>}
+          </>}</ReportFilterDrawer>}
+      </> : <div id={filterId} className={'ch-filter-fields' + (filtersOpen ? ' is-open' : '')}>
         <Field label="From"><input type="date" name="from" value={from} disabled={staffBills} aria-describedby={hintId} aria-invalid={Boolean(dateError)} onChange={event => update({ from: event.target.value })} /></Field>
         <Field label="To"><input type="date" name="to" value={to} disabled={staffBills} aria-describedby={hintId} aria-invalid={Boolean(dateError)} onChange={event => update({ to: event.target.value })} /></Field>
         <Field label="Service"><select name="service" value={service} onChange={event => update({ service: event.target.value })}><option value="all">All services</option><option>Dine-in</option><option>Room guest food</option><option>Parcel</option></select></Field>
         {active !== 'activity' && <Field label={active === 'bills' || active === 'sales' ? 'Bills paid using' : active === 'refunds' ? 'Refund method' : 'Payment method'}><select name="method" value={method} onChange={event => update({ method: event.target.value })}><option value="all">All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
         {active === 'bills' && <Field label="Bill status"><select name="status" value={status} onChange={event => update({ status: event.target.value })}>{statuses.map(value => <option key={value} value={value}>{value === 'all' ? 'All statuses' : value}</option>)}</select></Field>}
         <div className="ch-reset"><button type="button" className="text-button" onClick={reset}>Reset Filters</button></div>
-      </div>
-      <p className="ch-hint" id={hintId}>{staffBills ? 'Staff can view today’s bills only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>
+      </div>}
+      {resource !== 'sales' && <p className="ch-hint" id={hintId}>{staffBills ? 'Staff can view today’s bills only. Dates follow restaurant time (IST).' : 'Choose up to 366 days per range. Dates follow restaurant time (IST).'}</p>}
       {customer && <p className="ch-hint">Showing bills for the selected customer. Reset Filters to see all customers.</p>}
       {active === 'refunds' && <p className="ch-hint">Open a bill and choose Record refund after returning the money. The original bill stays available.</p>}
       {active === 'activity' && <p className="ch-hint">Activity loads 10 records at a time. Change the dates to look further back.</p>}

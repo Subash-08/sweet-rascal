@@ -72,8 +72,13 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const [checkout, setCheckout] = useState<Visit>();
   const [departure, setDeparture] = useState<Visit>();
   const [confirmation, setConfirmation] = useState<'void' | 'cancel' | 'leave'>();
+  const [signOutOpen, setSignOutOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
+  const signOutLock = useRef(false);
   const [drawer, setDrawer] = useState(false);
   const sidebar = useRef<HTMLElement>(null);
+  const accountMenu = useRef<HTMLDetailsElement>(null);
   const [message, setMessage] = useState('');
   const [ready, setReady] = useState(false);
   const [search, setSearch] = useState(false);
@@ -365,6 +370,14 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     setDrawer(false);
     setConfirmation('leave');
   }
+  function requestSignOut() {
+    if (accountMenu.current) accountMenu.current.open = false;
+    protectNavigation(() => {
+      setDrawer(false);
+      setSignOutError('');
+      setSignOutOpen(true);
+    });
+  }
   function switchRole(next: Role) {
     if (next === role) return;
     setRole(next); setActorId(''); setDetail(undefined); setCheckout(undefined); setGuestEditor(undefined);
@@ -529,7 +542,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     const labels = { taken: 'Order taken', served: updated.kind === 'Parcel' ? 'Packed for pickup' : 'Food served', left: updated.kind === 'Parcel' ? 'Parcel collected' : 'Guest left', ready: 'Sent to billing desk', draft: 'Draft saved' };
     const saved = await record(updated, labels[action], action === 'left' ? 'unpaid' : 'save');
     if (action === 'ready') openOrder(saved, true);
-    else if (action === 'draft') go(page === 'Billing desk' ? 'Billing desk' : 'Orders');
+    else if (action === 'draft' || action === 'served' && page === 'Orders' && visit.kind !== 'Parcel') go(page === 'Billing desk' ? 'Billing desk' : 'Orders');
     else setDetail({ kind: 'order', order: saved });
     setMessage(labels[action] + '.');
   }
@@ -743,7 +756,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   }
   else if (order && (page === 'Orders' || page === 'Billing desk')) body = <>
     {orderChangedElsewhere && <p className="workspace-stage" role="status">This order changed on another device. Your edits are still here. Return to the order list and reopen it to get the latest version.</p>}
-    <OrderEditor key={order.id || 'new'} order={order} connected={Boolean(connected)} rememberCustomer={rememberCustomer} update={value => { editorChanged.current = true; setDetail({ kind: 'order', order: value }); }} data={data} atBillingDesk={page === 'Billing desk'} staff={data.staff.filter(member => member.active)} onProgress={safely(progress)} cancel={() => protectNavigation(() => go(page === 'Billing desk' ? 'Billing desk' : 'Orders'))} save={safely(saveOrder)} checkout={safely(startCheckout)} addGuest={() => setGuestEditor({ inOrder: true })} editGuest={() => void editGuest(order.guestId, true)} />
+    <OrderEditor key={order.id || 'new'} order={order} connected={Boolean(connected)} rememberCustomer={rememberCustomer} update={value => { editorChanged.current = true; setDetail({ kind: 'order', order: value }); }} data={data} atBillingDesk={page === 'Billing desk'} onProgress={safely(progress)} cancel={() => protectNavigation(() => go(page === 'Billing desk' ? 'Billing desk' : 'Orders'))} save={safely(saveOrder)} checkout={safely(startCheckout)} addGuest={() => setGuestEditor({ inOrder: true })} editGuest={() => void editGuest(order.guestId, true)} />
     {order.id && <button className="btn secondary order-admin" onClick={() => setConfirmation('cancel')}>Cancel saved order</button>}
   </>;
   else if (bill && (page === 'Bills' || Boolean(selectedBillId))) {
@@ -795,7 +808,6 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       <section className="panel settings-panel account-settings" aria-labelledby="account-actions-title">
         <h2 id="account-actions-title">Device and session</h2>
         <div className="title-actions"><InstallApp {...appInstallation} />
-          {connected && <button className="btn secondary" onClick={() => protectNavigation(() => { void onSignOut?.().catch(() => setMessage('Could not sign out. Retry.')); })}><LogOut size={17} aria-hidden="true" /> Sign out</button>}
         </div>
       </section>
     </>; break;
@@ -823,10 +835,29 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       <nav aria-label="Main navigation">{navigation.map(group => <div className="nav-group" key={group.label}>
         <p>{group.label}</p>{group.pages.filter(item => allowed.includes(item) && (!drawer || !shouldPrefetch(item))).map(item => { const Icon = icons[item]; return <Link prefetch={shouldPrefetch(item) ? null : false} href={pagePaths[item]} key={item} className={page === item ? 'nav-active' : ''} aria-current={page === item ? 'page' : undefined} onPointerEnter={() => prefetchOnIntent(item)} onFocus={() => prefetchOnIntent(item)} onClick={event => navigateLink(event, item)}><Icon size={18} aria-hidden="true" />{item === 'Menu' ? 'Food & pricing' : item}</Link>; })}
       </div>)}</nav>
+      {connected && onSignOut && <div className="sidebar-footer"><button type="button" className="nav-sign-out" disabled={saving}
+        onClick={requestSignOut}><LogOut size={18} aria-hidden="true" />Sign out</button></div>}
     </aside>
     <div className="workspace-body" inert={drawer}>
       <header className="topbar"><div className="breadcrumb"><button className="mobile-brand" aria-label="Sweet Rascal overview" onClick={() => protectNavigation(() => go('Overview'))}><HeartMark width={23} /></button><span>Workspace</span><ChevronRight size={13} /><strong>{page === 'Menu' ? 'Food & pricing' : page}</strong></div>
-        <div className="top-actions">{connected && <button className="icon-button" disabled={saving} aria-label="Refresh restaurant data" onClick={() => protectNavigation(() => { void refreshWorkspace(); })}><RefreshCw size={18} aria-hidden="true" /></button>}{!connected && actors.length > 1 && <select className="actor-select" aria-label="Staff member" value={currentActor?.id} onChange={e => setActorId(e.target.value)}>{actors.map(staff => <option value={staff.id} key={staff.id}>{staff.name}</option>)}</select>}<button className="icon-button top-search" onClick={() => { setSearch(true); setQuery(''); }} aria-label="Search workspace"><Search size={19} /></button>{connected ? <span className="badge gray">{role}</span> : <label className="role-switch"><ShieldCheck size={16} /><span>Preview as</span><select value={role} aria-label="Preview as role" onChange={event => { const next = event.target.value as Role; protectNavigation(() => switchRole(next)); }}>{roles.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={14} aria-hidden="true" /></label>}<Link href={pagePaths['My profile']} className="icon-button header-profile" aria-current={page === 'My profile' ? 'page' : undefined} aria-label={`My profile, ${userName}, ${role}`} title="My profile" onClick={event => navigateLink(event, 'My profile')}><span className="avatar" aria-hidden="true">{initials}</span></Link></div>
+        <div className="top-actions">{connected && <button className="icon-button" disabled={saving} aria-label="Refresh restaurant data" onClick={() => protectNavigation(() => { void refreshWorkspace(); })}><RefreshCw size={18} aria-hidden="true" /></button>}{!connected && actors.length > 1 && <select className="actor-select" aria-label="Staff member" value={currentActor?.id} onChange={e => setActorId(e.target.value)}>{actors.map(staff => <option value={staff.id} key={staff.id}>{staff.name}</option>)}</select>}<button className="icon-button top-search" onClick={() => { setSearch(true); setQuery(''); }} aria-label="Search workspace"><Search size={19} /></button>{connected ? <span className="badge gray">{role}</span> : <label className="role-switch"><ShieldCheck size={16} /><span>Preview as</span><select value={role} aria-label="Preview as role" onChange={event => { const next = event.target.value as Role; protectNavigation(() => switchRole(next)); }}>{roles.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={14} aria-hidden="true" /></label>}<details className="header-account" ref={accountMenu}
+          onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && event.currentTarget.open) {
+              event.preventDefault();
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}>
+          <summary className="icon-button header-profile" aria-label="Account menu" title={userName}><span className="avatar" aria-hidden="true">{initials}</span></summary>
+          <div className="header-account-panel">
+            <Link href={pagePaths['My profile']} aria-current={page === 'My profile' ? 'page' : undefined} onClick={event => {
+              if (accountMenu.current) accountMenu.current.open = false;
+              navigateLink(event, 'My profile');
+            }}><UserRound size={17} aria-hidden="true" />My profile</Link>
+            {connected && onSignOut && <button type="button" disabled={saving} onClick={requestSignOut}><LogOut size={17} aria-hidden="true" />Sign out</button>}
+          </div>
+        </details></div>
       </header>
       <main className="main-content" id="main" tabIndex={-1}>{!connected && <p className="workspace-stage" role="status">Demo workspace · Sample data is saved in this browser only. Configure MongoDB to use shared restaurant data.</p>}{saving && <p className="workspace-stage" role="status">Saving to restaurant database…</p>}{navigationPending && <p className="workspace-stage" role="status">Opening page…</p>}<WorkspaceContentContext.Provider value={allowed.includes(page) ? body : <Empty title="This page is restricted" />}>{children}</WorkspaceContentContext.Provider></main>
       <nav className="mobile-nav" aria-label="Quick navigation">
@@ -835,6 +866,22 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       </nav>
     </div>
     {message && <div className="toast" role="status"><CheckCircle2 size={20} /><span>{message}</span><button aria-label="Dismiss notification" className="icon-button" onClick={() => setMessage('')}><X size={16} /></button></div>}
+    {signOutOpen && <Dialog title="Sign out?" close={() => { if (!signOutLock.current) setSignOutOpen(false); }}>
+      <p>Sign out of Sweet Rascal on this device?</p>
+      {signOutError && <p className="error" role="alert">{signOutError}</p>}
+      <div className="dialog-actions">
+        <button type="button" className="btn secondary" autoFocus disabled={signingOut} onClick={() => setSignOutOpen(false)}>Cancel</button>
+        <button type="button" className="btn primary" disabled={signingOut} onClick={async () => {
+          if (!onSignOut || signOutLock.current) return;
+          signOutLock.current = true;
+          setSigningOut(true);
+          setSignOutError('');
+          try { await onSignOut(); }
+          catch { setSignOutError('Could not sign out. Try again.'); }
+          finally { signOutLock.current = false; setSigningOut(false); }
+        }}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
+      </div>
+    </Dialog>}
     {guestEditor && <GuestEditor guest={guestEditor.guest} guests={database.guests} role={role} sync={database.business.contactSync} save={saveGuest} close={() => setGuestEditor(undefined)} />}
     {customerLink && !guestEditor && <Dialog title="Link customer to billed order" description={customerLink.order.id} close={() => { if (!saving) setCustomerLink(undefined); }}>
       <p>This adds the visit to the customer’s history. The issued invoice keeps its original details and amounts. Confirm the customer before linking. This link can only be made once.</p>

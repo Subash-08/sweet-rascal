@@ -4,10 +4,10 @@ import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'rea
 import { ArrowLeft, ArrowRight, Banknote, Check, ClipboardList, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
 import { hasPendingPayment } from '../lib/payment-retry';
 import { GstReviewField } from './gst-review';
-import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Staff, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
+import { type Database, type Discount, type Line, type Method, type Payment, type Role, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
-import { Badge, Dialog, Empty, Field, SearchInput, Title } from './ui';
+import { Dialog, Empty, Field, SearchInput, Title } from './ui';
 import { CustomerSearch } from './customer-search';
 
 export function Totals({ order, taxRate, paid }: { order: Visit; taxRate: number; paid?: number }) {
@@ -41,7 +41,6 @@ type OrderEditorProps = {
   checkout: (visit: Visit) => SaveResult;
   addGuest: () => void;
   editGuest: () => void;
-  staff?: Staff[];
   atBillingDesk?: boolean;
   onProgress?: (visit: Visit, action: ProgressAction) => SaveResult;
 };
@@ -51,7 +50,7 @@ const localClock = (date: Date) => new Intl.DateTimeFormat('en-GB', {
 }).format(date);
 
 export function OrderEditor({
-  order, update, data, cancel, save, checkout, addGuest, editGuest, staff, onProgress, atBillingDesk, connected = false, rememberCustomer,
+  order, update, data, cancel, save, checkout, addGuest, editGuest, onProgress, atBillingDesk, connected = false, rememberCustomer,
 }: OrderEditorProps) {
   const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
@@ -62,6 +61,12 @@ export function OrderEditor({
   const [dishEditor, setDishEditor] = useState<Line | 'special'>();
   const [confirmLeft, setConfirmLeft] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [dishNotice, setDishNotice] = useState<{ text: string }>();
+  useEffect(() => {
+    if (!dishNotice) return;
+    const timer = window.setTimeout(() => setDishNotice(undefined), 2200);
+    return () => window.clearTimeout(timer);
+  }, [dishNotice]);
   const saveLock = useRef(false);
   const [prefillGuestId, setPrefillGuestId] = useState('');
   const autoFilled = useRef<VisitPreferences>({});
@@ -82,7 +87,6 @@ export function OrderEditor({
     dish.name.toLowerCase().includes(query.trim().toLowerCase()));
   const itemCount = order.items.reduce((count, line) => count + line.quantity, 0);
   const outstandingDishes = order.items.some(line => line.quantity > (line.servedQuantity ?? 0));
-  const served = itemCount > 0 && !outstandingDishes;
   const advanceAmount = order.advance?.amount ?? 0;
   const preview: Visit = {
     ...order,
@@ -95,7 +99,6 @@ export function OrderEditor({
   const paid = sumPayments(order.payments ?? []);
   const { subtotal, total } = visitTotals(preview, data.business.taxRate);
   const due = total + (order.tip ?? 0) - (preview.advance?.amount ?? 0) - paid;
-  const paymentStatus = due < 0 ? 'Overpaid' : due === 0 && itemCount ? 'Paid' : preview.advance || paid ? 'Part paid' : 'Unpaid';
 
   function patch(values: Partial<Visit>) {
     update({ ...order, ...values });
@@ -247,17 +250,14 @@ export function OrderEditor({
       items: quantity ? order.items.map(item => item.id === line.id ? { ...item, quantity } : item)
         : order.items.filter(item => item.id !== line.id),
     });
+    if (delta > 0) setDishNotice({ text: line.name + ' added · ' + quantity + ' in order' });
   }
 
-  function changeAssignee(id: string) {
-    const next = staff?.find(member => member.id === id && member.active);
-    if (!next || next.id === order.staffId) return;
-    patch({ staffId: next.id, assigned: next.role });
-  }
 
   function saveDish(line: Line) {
     const previous = order.items.find(item => item.id === line.id);
     patch({ items: previous ? order.items.map(item => item.id === line.id ? line : item) : [...order.items, line] });
+    if (!previous) setDishNotice({ text: line.name + ' added · ' + line.quantity + ' in order' });
     setDishEditor(undefined);
   }
 
@@ -270,21 +270,11 @@ export function OrderEditor({
   const showVisitReminder = itemCount > 0 && !order.guestLeftAt && missingVisitDetails.length > 0;
 
   return <div className="order-workspace">
-    <div className="ow-hero">
+    <section className="ow-context" aria-label="Order setup">
       <Title title={order.id ? 'Order ' + order.id : 'Take order'}
-        subtitle={selectedTable && !parcel ? selectedTable.name + ' · ' + selectedTable.area : parcel ? 'Parcel' : 'Dine-in'}
-        action={<button className="btn secondary" onClick={cancel}><ArrowLeft size={16} /> Orders</button>} />
-      <div className="ow-statuses">
-        <Badge tone={served ? 'green' : 'gray'}>{order.guestLeftAt ? parcel ? 'Parcel collected' : 'Guest left' :
-          served ? parcel ? 'Packed' : 'Food served' : order.status === 'Draft' || !order.id ? 'Draft' :
-          order.status === 'Upcoming' ? 'Upcoming' : order.servedAt ? 'Dishes pending' : 'Order taken'}</Badge>
-        {order.readyForBilling && <Badge tone="blue">Ready for billing</Badge>}
-        <Badge>{order.guestDetails ? 'Guest details ' + order.guestDetails.toLowerCase() : 'Guest details pending'}</Badge>
-        <Badge tone={paymentStatus === 'Paid' ? 'green' : 'amber'}>{paymentStatus}</Badge>
-      </div>
-    </div>
-
-    <section className="panel ow-context" aria-label="Order setup">
+        subtitle={selectedTable && !parcel ? selectedTable.name + ' · ' + selectedTable.area : parcel ? 'Parcel' : 'Dine-in'} />
+      <div className="ow-context-actions">
+      <button className="btn secondary" onClick={cancel}><ArrowLeft size={16} aria-hidden="true" /> {atBillingDesk ? 'Billing desk' : 'Orders'}</button>
       {parcel ? <Field label="Reference table (optional)"><select value={order.table} onChange={event => patch({ table: event.target.value })}>
         <option value="">No table</option>
         {data.tables.map(table => <option key={table.id} value={table.id}>{table.name}</option>)}
@@ -297,12 +287,7 @@ export function OrderEditor({
           {table.name} · {table.seats} seats{occupied.has(table.id) ? ' · Occupied now' : ''}
         </option>)}
       </select></Field>}
-      {staff?.some(member => member.active) && <Field label="Assign to waiter"><select value={order.staffId ?? ''}
-        onChange={event => changeAssignee(event.target.value)}>
-        <option value="" disabled>Choose staff member</option>
-        {staff.filter(member => member.active || member.id === order.staffId).map(member =>
-          <option key={member.id} value={member.id} disabled={!member.active}>{member.name}{member.active ? '' : ' · Inactive'}</option>)}
-      </select></Field>}
+      </div>
     </section>
 
     <div className="ow-steps" aria-label="Order workspace sections">
@@ -324,9 +309,11 @@ export function OrderEditor({
           {dishes.length ? <div className="ow-menu-grid">{dishes.map(dish => {
             const line = order.items.find(item => item.id === dish.id);
             return <button key={dish.id} disabled={!dish.available || line?.quantity === 99} className="dish-card ow-dish"
-              onClick={() => line ? changeQuantity(line, 1) : patch({
-                items: [...order.items, { id: dish.id, name: dish.name, price: dish.price, quantity: 1 }],
-              })}>
+              onClick={() => {
+                if (line) { changeQuantity(line, 1); return; }
+                patch({ items: [...order.items, { id: dish.id, name: dish.name, price: dish.price, quantity: 1 }] });
+                setDishNotice({ text: dish.name + ' added · 1 in order' });
+              }}>
               <strong>{dish.name}</strong>
               {dish.description && <small>{dish.description}</small>}
               <span className="dish-bottom"><b>{rupees(line?.price ?? dish.price, true)}</b>
@@ -460,6 +447,7 @@ export function OrderEditor({
         {mobilePane === 'menu' ? 'View order' : 'Back to menu'} <ArrowRight size={16} />
       </button>
     </div>}
+    <div className="ow-dish-feedback" role="status" aria-atomic="true">{dishNotice && <span><Check size={17} aria-hidden="true" />{dishNotice.text}</span>}</div>
     {dishEditor && <DishEditor line={dishEditor === 'special' ? undefined : dishEditor} close={() => setDishEditor(undefined)} save={saveDish} />}
     {confirmLeft && <Dialog title={parcel ? 'Record unpaid collection?' : 'Record unpaid departure?'} close={() => setConfirmLeft(false)}>
       <p className="ow-confirm">{due > 0 ? `This order still has ${rupees(due, true)} due. The balance stays on the order.` : 'The order and payment history stay available.'}</p>

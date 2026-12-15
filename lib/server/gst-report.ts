@@ -7,7 +7,7 @@ import { ApiError } from './auth';
 import { billStatusStages, financialStages } from './history';
 import { InvoiceModel } from './models';
 import { day } from './operations';
-import { xlsxResponse } from './tabular-export';
+import { csvResponse, xlsxResponse } from './tabular-export';
 
 const statuses = ['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'] as const;
 const filters = z.object({
@@ -112,9 +112,9 @@ async function* dailyRows(rows: AsyncIterable<GstBill>) {
 }
 
 export async function exportGst(params: URLSearchParams, signal: AbortSignal) {
-  const format = params.get('view');
-  if (format !== 'detail' && format !== 'daily') throw new ApiError(400, 'Choose a GST export.');
-  const daily = format === 'daily';
+  const view = params.get('view'), format = params.get('format') || 'xlsx';
+  if ((view !== 'detail' && view !== 'daily') || !['xlsx', 'csv', 'pdf'].includes(format)) throw new ApiError(400, 'Choose a GST export.');
+  const daily = view === 'daily';
   const filter = gstFilters(params, daily);
   const cursor = InvoiceModel.aggregate<GstBill>([...gstRows(filter, daily), { $sort: { date: 1, id: 1 } }])
     .option({ maxTimeMS: 45000, allowDiskUse: true }).cursor({ batchSize: 100 });
@@ -128,11 +128,19 @@ export async function exportGst(params: URLSearchParams, signal: AbortSignal) {
         ...[row.taxable, row.cgst, row.sgst, row.cgst + row.sgst, row.inclusive, row.charged].map(amount => row.status === 'Voided' ? 0 : amount / 100)];
     }
   }
-  try {
-    const name = daily ? 'Daily-Reconciliation' : filter.review === 'all' ? 'Filtered-Taxable-Bills' : `Review-Sample-${filter.review}`;
-    const sheet = daily ? 'GST Daily Reconciliation' : filter.review === 'marked' ? 'Review Sample - Marked'
-      : filter.review === 'unmarked' ? 'Unmarked Cash Review Sample' : 'Filtered Taxable Bills';
-    return await xlsxResponse('Sweet-Rascal-GST-' + name + '-' + filter.from + '-' + filter.to,
-      daily ? dailyHeaders : detailHeaders, daily ? dailyRows(cursor) : detailRows(), signal, sheet);
-  } finally { await cursor.close(); }
+  async function* rows() {
+    try { yield* daily ? dailyRows(cursor) : detailRows(); }
+    finally { await cursor.close(); }
+  }
+  const name = daily ? 'Daily-Reconciliation' : filter.review === 'all' ? 'Filtered-Taxable-Bills' : `Review-Sample-${filter.review}`;
+  const sheet = daily ? 'GST Daily Reconciliation' : filter.review === 'marked' ? 'Review Sample - Marked'
+    : filter.review === 'unmarked' ? 'Unmarked Cash Review Sample' : 'Filtered Taxable Bills';
+  const filename = 'Sweet-Rascal-GST-' + name + '-' + filter.from + '-' + filter.to;
+  const headers = daily ? dailyHeaders : detailHeaders;
+  if (format === 'csv') return csvResponse(filename, headers, rows(), signal);
+  if (format === 'pdf') {
+    const { reportPdf } = await import('./report-pdf');
+    return reportPdf(filename, 'Sweet Rascal | ' + sheet, filter.from + ' to ' + filter.to + ' (IST)', headers, rows(), signal);
+  }
+  return xlsxResponse(filename, headers, rows(), signal, sheet);
 }

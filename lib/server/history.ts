@@ -6,13 +6,13 @@ import type { PipelineStage } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
 import { InvoiceModel, OrderModel, RefundModel } from './models';
 import { occupiesTable, serviceDay, type Bill, type Visit } from '../demo';
-import { dayOffset } from '../history';
-import type { HistoryResource, HistoryResponse, HistoryRow, HistorySort, OverviewResponse } from '../history';
+import { dailyHeadline, dayOffset } from '../history';
+import type { DailyReportResponse, HistoryResource, HistoryResponse, HistoryRow, HistorySort, OverviewResponse } from '../history';
 
 const pageSize = 20;
 const resources = ['bills', 'sales', 'refunds', 'activity', 'payments'] as const;
 const sorts = ['newest', 'oldest', 'amount-desc', 'amount-asc', 'guest'] as const;
-type Filters = { resource: HistoryResource; from: string; to: string; q: string; service: string; method: string; status: string; sort: HistorySort; customer: string };
+type Filters = { resource: HistoryResource; from: string; to: string; q: string; service: string; method: string; status: string; sort: HistorySort; customer: string; staff?: string; refundType?: string };
 type CursorRow = HistoryRow & { _key: number | string };
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function validDay(value: string) {
@@ -22,6 +22,10 @@ function validDay(value: string) {
 }
 const utcStart = (day: string) => new Date(day + 'T00:00:00+05:30').toISOString();
 const serviceDate = (path: string) => ({ $dateToString: { date: { $toDate: path }, format: '%Y-%m-%d', timezone: 'Asia/Kolkata' } });
+const findCancellation: PipelineStage.Lookup = { $lookup: { from: RefundModel.collection.name, localField: '_id', foreignField: 'billId',
+  pipeline: [{ $match: { 'payload.cancelled': true } }, { $limit: 1 }, { $project: { _id: 1 } }], as: '_cancellation' } };
+const guestCount = { $add: [{ $ifNull: ['$payload.order.covers', 0] }, { $ifNull: ['$payload.order.extraCovers', 0] }] };
+const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, guestCount] };
 
 function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
   const today = serviceDay();
@@ -39,7 +43,10 @@ function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
     !['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].includes(value.status)) throw new ApiError(400, 'Check the search and filters.');
   if (value.resource === 'activity') { value.method = 'all'; if (!['newest', 'oldest'].includes(value.sort)) throw new ApiError(400, 'Sort activity by time.'); }
   if (value.customer && (!/^[a-z\d-]{1,100}$/i.test(value.customer) || !['bills', 'sales'].includes(value.resource))) throw new ApiError(400, 'Choose a valid customer in bill history.');
-  return value as Filters;
+  const staff = value.resource === 'activity' ? params.get('staff')?.trim() : '';
+  const refundType = value.resource === 'refunds' ? params.get('refundType') : null;
+  if ((staff?.length ?? 0) > 80 || (refundType && !['refund', 'cancellation'].includes(refundType))) throw new ApiError(400, 'Check the report filters.');
+  return { ...value, ...(staff ? { staff } : {}), ...(refundType ? { refundType } : {}) } as Filters;
 }
 
 /** Math.round(nonnegative paise) uses half-up rounding. MongoDB $round uses
@@ -117,7 +124,9 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
       tip: { $cond: [voided, 0, '$_tip'] }, status: deferBillStatus ? { $cond: [voided, 'Voided', 'Paid'] } : '$status' } }];
   } else if (value.resource === 'refunds') {
     pipeline = [
-      { $match: { 'payload.at': { $gte: utcStart(value.from), $lt: utcStart(dayOffset(value.to, 1)) }, ...(value.method !== 'all' ? { 'payload.method': value.method } : {}) } },
+      { $match: { 'payload.at': { $gte: utcStart(value.from), $lt: utcStart(dayOffset(value.to, 1)) },
+        ...(value.method !== 'all' ? { 'payload.method': value.method } : {}),
+        ...(value.refundType ? { 'payload.cancelled': value.refundType === 'cancellation' ? true : { $ne: true } } : {}) } },
       { $lookup: { from: InvoiceModel.collection.name, localField: 'billId', foreignField: '_id', pipeline: [
         { $project: { _id: 0, guest: { $ifNull: ['$correctedPayload.order.guest', '$payload.order.guest'] },
           kind: { $ifNull: ['$correctedPayload.order.kind', '$payload.order.kind'] } } },
@@ -131,7 +140,8 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
     const range = { $gte: utcStart(value.from), $lt: utcStart(dayOffset(value.to, 1)) };
     const legacyAdjustment = { $regexMatch: { input: { $ifNull: ['$payload.events.action', ''] }, regex: '^Tip (set|removed)( |$)' } };
     pipeline = [
-      { $match: { 'payload.events.at': range } }, { $unwind: '$payload.events' }, { $match: { 'payload.events.at': range } },
+      { $match: { 'payload.events.at': range } }, { $unwind: '$payload.events' }, { $match: { 'payload.events.at': range,
+        ...(value.staff ? { 'payload.events.actor': { $regex: escapeRegex(value.staff), $options: 'i' } } : {}) } },
       { $project: { _id: 0, id: '$payload.events.id', orderId: '$_id', date: serviceDate('$payload.events.at'), at: '$payload.events.at',
         guest: { $ifNull: ['$payload.guest', ''] }, kind: { $ifNull: ['$payload.kind', 'Dine-in'] }, actor: '$payload.events.actor',
         action: { $cond: [legacyAdjustment, 'Payment adjustment', '$payload.events.action'] },
@@ -204,7 +214,9 @@ export async function historyPage(params: URLSearchParams, user: WorkspaceUser):
       previous: rows.length && (paging.before ? more : Boolean(paging.token)) ? encode(rows[0], value) : null,
       summary: { sales: 0, gst: 0, tips: 0, amount: 0, salesAmount: 0, taxAmount: 0, tipAmount: 0 }, generatedAt: new Date().toISOString() };
   }
-  const result = await modelFor(value.resource).aggregate<{ items: CursorRow[]; summary: ({ total: number } & HistoryResponse['summary'])[] }>([
+  const paymentBreakdown = value.resource === 'payments' && params.get('methodTotals') === '1';
+  const result = await modelFor(value.resource).aggregate<{ items: CursorRow[]; summary: ({ total: number } & HistoryResponse['summary'])[];
+    paymentMethods?: DailyReportResponse['paymentCollection'] }>([
     ...pipeline, { $facet: {
       items: [...paging.match, { $sort: { _key: paging.direction, id: paging.direction } }, { $limit: pageSize + 1 },
         ...(deferBillStatus ? [...billStatusStages('id', '$total', { $eq: ['$status', 'Voided'] }),
@@ -212,6 +224,10 @@ export async function historyPage(params: URLSearchParams, user: WorkspaceUser):
       summary: [{ $group: { _id: null, total: { $sum: 1 }, sales: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$sales', 0] }] } }, gst: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$gst', 0] }] } },
         tips: { $sum: { $cond: [{ $eq: ['$status', 'Voided'] }, 0, { $ifNull: ['$tip', 0] }] } }, amount: { $sum: { $ifNull: ['$amount', 0] } }, salesAmount: { $sum: { $ifNull: ['$salesAmount', 0] } },
         taxAmount: { $sum: { $ifNull: ['$taxAmount', 0] } }, tipAmount: { $sum: { $ifNull: ['$tipAmount', 0] } } } }],
+      ...(paymentBreakdown ? { paymentMethods: [
+        { $group: { _id: { $ifNull: ['$method', 'Other'] }, amount: { $sum: '$amount' } } },
+        { $project: { _id: 0, method: '$_id', amount: 1 } }, { $sort: { method: 1 as const } },
+      ] } : {}),
     } },
   ]).option({ maxTimeMS: 15000, allowDiskUse: true });
   const more = (result[0]?.items.length ?? 0) > pageSize;
@@ -222,7 +238,44 @@ export async function historyPage(params: URLSearchParams, user: WorkspaceUser):
     next: rows.length && (paging.before ? Boolean(paging.token) : more) ? encode(rows.at(-1)!, value) : null,
     previous: rows.length && (paging.before ? more : Boolean(paging.token)) ? encode(rows[0], value) : null,
     summary: { sales: summary?.sales ?? 0, gst: summary?.gst ?? 0, tips: summary?.tips ?? 0, amount: summary?.amount ?? 0,
-      salesAmount: summary?.salesAmount ?? 0, taxAmount: summary?.taxAmount ?? 0, tipAmount: summary?.tipAmount ?? 0 }, generatedAt: new Date().toISOString() };
+      salesAmount: summary?.salesAmount ?? 0, taxAmount: summary?.taxAmount ?? 0, tipAmount: summary?.tipAmount ?? 0 }, generatedAt: new Date().toISOString(),
+    ...(paymentBreakdown ? { paymentMethods: result[0]?.paymentMethods ?? [] } : {}) };
+}
+
+export async function dailyReport(day: string, user: WorkspaceUser): Promise<DailyReportResponse> {
+  if (user.role !== 'Owner') throw new ApiError(403, 'Owner access is required for reports.');
+  if (!validDay(day) || day > serviceDay()) throw new ApiError(400, 'Choose today or an earlier date.');
+  const load = (resource: HistoryResource) => historyPage(new URLSearchParams({ resource, from: day, to: day,
+    ...(resource === 'payments' ? { methodTotals: '1' } : {}) }), user);
+  const invoiceFilters = filters(new URLSearchParams({ resource: 'sales', from: day, to: day }), user);
+  const [bills, payments, refunds, activity, [breakdown]] = await Promise.all([
+    load('bills'), load('payments'), load('refunds'), load('activity'),
+    InvoiceModel.aggregate<Pick<DailyReportResponse, 'dishes' | 'services'> & { average: { amount: number }[] }>([
+      ...billBase(invoiceFilters, false),
+      findCancellation,
+      { $match: { '_cancellation.0': { $exists: false } } },
+      { $facet: {
+        average: [{ $group: { _id: null, amount: { $avg: '$_sales' } } }],
+        dishes: [
+          { $unwind: '$payload.order.items' },
+          { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' },
+            subtotal: { $sum: { $multiply: ['$payload.order.items.price', '$payload.order.items.quantity'] } } } },
+          { $sort: { quantity: -1, _id: 1 } },
+          { $project: { _id: 0, id: '$_id', name: '$_id', quantity: 1, subtotal: 1 } },
+        ],
+        services: [
+          { $group: { _id: { $ifNull: ['$payload.order.kind', 'Dine-in'] }, bills: { $sum: 1 }, guests: { $sum: guestsPerBill } } },
+          { $sort: { _id: 1 } },
+          { $project: { _id: 0, kind: '$_id', bills: 1, guests: 1 } },
+        ],
+      } },
+    ]).option({ maxTimeMS: 15000 }),
+  ]);
+  const amounts = new Map(payments.paymentMethods?.map(row => [row.method, row.amount]));
+  const labels = new Set(['Cash', 'UPI', ...amounts.keys()]);
+  const paymentCollection = Array.from(labels, method => ({ method, amount: amounts.get(method) ?? 0 }));
+  return { bills, payments, refunds, activity, dishes: breakdown?.dishes ?? [], services: breakdown?.services ?? [],
+    averageBill: Math.round(breakdown?.average[0]?.amount ?? 0), paymentCollection };
 }
 
 export async function recentCustomerBills(customer: string, user: WorkspaceUser) {
@@ -288,12 +341,8 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
   }
   if (trendOnly) return { trend: formatTrend(await trendQuery()) };
   const activeMatch = { status: 'Open', 'payload.guestLeftAt': { $in: [null, ''] } };
-  const findCancellation: PipelineStage.Lookup = { $lookup: { from: RefundModel.collection.name, localField: '_id', foreignField: 'billId',
-    pipeline: [{ $match: { 'payload.cancelled': true } }, { $limit: 1 }, { $project: { _id: 1 } }], as: '_cancellation' } };
   const activeBill = { $eq: [{ $size: '$_cancellation' }, 0] };
   const activeValue = (value: number | string | object) => ({ $cond: [activeBill, value, 0] });
-  const guestCount = { $add: [{ $ifNull: ['$payload.order.covers', 0] }, { $ifNull: ['$payload.order.extraCovers', 0] }] };
-  const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, guestCount] };
   type Daily = { _id: string; sales: number; salesForAverage: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number };
   const billRange = base(from, to);
   const sameTrend = trendFrom === from && trendTo === to;
@@ -375,5 +424,53 @@ export async function exportHistory(params: URLSearchParams, user: WorkspaceUser
   }
   const filename = 'Sweet-Rascal-' + value.resource + '-' + value.from + '-' + value.to;
   if (params.get('format') === 'xlsx') return xlsxResponse(filename, columns.header, rows(), signal);
+  if (params.get('format') === 'pdf') {
+    const { reportPdf } = await import('./report-pdf');
+    return reportPdf(filename, 'Sweet Rascal | ' + value.resource, value.from + ' to ' + value.to + ' (IST)', columns.header, rows(), signal);
+  }
   return csvResponse(filename, columns.header, rows(), signal);
+}
+
+export async function exportDailyReport(day: string, format: string, user: WorkspaceUser, signal: AbortSignal) {
+  if (!['csv', 'xlsx', 'pdf'].includes(format)) throw new ApiError(400, 'Choose CSV, Excel or PDF.');
+  const data = await dailyReport(day, user);
+  const headers = ['Section', 'Reference', 'Time (IST)', 'Guest, dish or metric', 'Service', 'Status or method', 'Count', 'Sales or amount (INR)', 'GST (INR)', 'Total (INR)', 'Notes'];
+  async function* rows() {
+    const sales = data.bills.summary, refunds = data.refunds.summary;
+    for (const item of dailyHeadline(data)) yield ['Overview', '', '', item.label, '', '', item.currency ? '' : item.value,
+      item.currency ? item.value / 100 : '', item.label === 'Sales incl. GST' ? sales.gst / 100 : '', '', item.detail];
+    yield ['Overview', '', '', 'Net sales after refunds', '', '', '', (sales.sales - refunds.salesAmount) / 100];
+    yield ['Overview', '', '', 'Payments recorded', '', '', data.payments.total, data.payments.summary.amount / 100];
+    yield ['Overview', '', '', 'Refunds returned', '', '', data.refunds.total, refunds.amount / 100, refunds.taxAmount / 100];
+    yield ['Overview', '', '', 'Activity entries', '', '', data.activity.total];
+    for (const { method, amount } of data.paymentCollection) yield ['Collection', '', '', 'Payment collection', '', method, '', amount / 100];
+    for (const service of data.services) yield ['Service', '', '', service.kind, '', '', service.bills, '', '', '', `${service.guests} guests`];
+    for (const dish of data.dishes) yield ['Dish', '', '', dish.name, '', '', dish.quantity, dish.subtotal / 100, '', '', 'Before discounts and GST'];
+    const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    for (const resource of ['bills', 'payments', 'refunds', 'activity'] as const) {
+      const value = filters(new URLSearchParams({ resource, from: day, to: day }), user);
+      const cursor = modelFor(resource).aggregate<CursorRow>([...pipelineFor(value), { $sort: { _key: -1, id: -1 } }])
+        .option({ maxTimeMS: 45000, allowDiskUse: true }).cursor({ batchSize: 100 });
+      try {
+        for await (const row of cursor) {
+          const time = row.at && Number.isFinite(Date.parse(row.at)) ? formatter.format(new Date(row.at)) : row.time ?? '';
+          if (resource === 'bills') yield ['Bill', row.id, time, row.guest, row.kind, row.status, '', (row.sales ?? 0) / 100, (row.gst ?? 0) / 100, (row.total ?? 0) / 100];
+          else if (resource === 'activity') yield ['Activity', row.orderId, time, row.guest, row.kind, row.action, '', '', '', '', [row.actor, row.detail].filter(Boolean).join(' / ')];
+          else yield [resource === 'payments' ? 'Payment' : 'Refund', row.billId || row.orderId, time, row.guest, row.kind,
+            [row.method, row.paymentType].filter(Boolean).join(' / '), '', (row.amount ?? 0) / 100, row.taxAmount === undefined ? '' : row.taxAmount / 100, '', row.reason];
+        }
+      } finally { await cursor.close(); }
+    }
+  }
+  async function* datedRows() {
+    for await (const [section, ...rest] of rows()) yield [section, day, ...rest];
+  }
+  const filename = 'Sweet-Rascal-Day-wise-' + day;
+  const datedHeaders = [headers[0], 'Date (IST)', ...headers.slice(1)];
+  if (format === 'xlsx') return xlsxResponse(filename, datedHeaders, datedRows(), signal, 'Day-wise report');
+  if (format === 'pdf') {
+    const [{ reportPdf }, { drawDailyCover }] = await Promise.all([import('./report-pdf'), import('./daily-report-cover')]);
+    return reportPdf(filename, 'Sweet Rascal | Daily sales details', day + ' (IST)', headers, rows(), signal, pdf => drawDailyCover(pdf, day, data));
+  }
+  return csvResponse(filename, datedHeaders, datedRows(), signal);
 }

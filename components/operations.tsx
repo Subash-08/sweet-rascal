@@ -17,7 +17,6 @@ const reservesTable = (order: Visit) => order.kind !== 'Parcel' && !order.guestL
 export function Dining({ data, allOrders, role, update, open, start, startParcel, notify, depart }: { data: Database; allOrders: Visit[]; role: Role; update: Update; open: (order: Visit) => void; start: (table: string) => void; startParcel?: () => void; notify: (message: string) => void; depart: (order: Visit) => void }) {
   const [area, setArea] = useState('All areas');
   const [filter, setFilter] = useState('All statuses');
-  const [selectedTableId, setSelectedTableId] = useState('');
   const [editing, setEditing] = useState<Table | 'new'>();
   const diningAreas = [...new Set(data.tables.map(table => table.area))];
   const areas = ['All areas', ...diningAreas];
@@ -26,20 +25,15 @@ export function Dining({ data, allOrders, role, update, open, start, startParcel
     const booked = allOrders.find(order => order.table === table.id && reservesTable(order));
     return { table, order: occupied ?? booked, status: occupied ? 'Occupied' : booked ? 'Reserved' : 'Available' };
   });
-  const availableTables = tableStates.filter(entry => entry.status === 'Available');
-  const selectedTable = availableTables.find(entry => entry.table.id === selectedTableId)?.table;
-  const visible = tableStates.filter(({ table, status }) => (area === 'All areas' || table.area === area) && (filter === 'All statuses' || status === filter));
+  const showAreas = diningAreas.length > 1;
+  const activeArea = showAreas && diningAreas.includes(area) ? area : 'All areas';
+  const visible = tableStates.filter(({ table, status }) => (activeArea === 'All areas' || table.area === activeArea) && (filter === 'All statuses' || status === filter));
   const edit = editing === 'new' ? undefined : editing;
   return <><Title title="Dining tables" subtitle="Select an available table to take a dine-in order." action={<>
-    <select className="max-w-full" style={{ width: 'auto' }} aria-label="Table for new dine-in order" value={selectedTable?.id ?? ''} disabled={!availableTables.length} onChange={event => setSelectedTableId(event.target.value)}>
-      <option value="">{availableTables.length ? 'Select a table' : 'No tables available'}</option>
-      {availableTables.map(({ table }) => <option key={table.id} value={table.id}>{table.name} · {table.area}</option>)}
-    </select>
-    <button className="btn primary" disabled={!selectedTable} onClick={() => { if (selectedTable) start(selectedTable.id); }}><Plus size={17} /> Take dine-in order</button>
     {startParcel && <button className="btn secondary" onClick={startParcel}><Package size={17} /> Parcel</button>}
     <button className="btn secondary" onClick={() => setEditing('new')}><Plus size={17} /> Add table</button>
   </>} />
-    <div className="dining-tools"><div className="chips">{areas.map(name => <button key={name} aria-pressed={area === name} className={area === name ? 'active' : ''} onClick={() => setArea(name)}>{name}</button>)}</div><select aria-label="Table status" value={filter} onChange={e => setFilter(e.target.value)}>{['All statuses', 'Available', 'Occupied', 'Reserved'].map(status => <option key={status}>{status}</option>)}</select></div>
+    <div className="dining-tools">{showAreas && <div className="chips" aria-label="Dining areas">{areas.map(name => <button key={name} aria-pressed={activeArea === name} className={activeArea === name ? 'active' : ''} onClick={() => setArea(name)}>{name}</button>)}</div>}<select aria-label="Table status" value={filter} onChange={e => setFilter(e.target.value)}>{['All statuses', 'Available', 'Occupied', 'Reserved'].map(status => <option key={status}>{status}</option>)}</select></div>
     <div className="table-cards">{visible.map(({ table, order, status }) => {
       const visibleOrder = order && data.orders.some(item => item.id === order.id) ? order : undefined;
       return <section key={table.id} className="panel table-card" data-status={status}><div className="section-head"><span className="row-icon"><Grid2X2 size={20} /></span><Status status={status} /></div><h2>{table.name}</h2><p>{table.area} · {table.seats} seats</p>
@@ -62,9 +56,8 @@ export function Dining({ data, allOrders, role, update, open, start, startParcel
       const table = { id: edit?.id ?? recordId('table'), name, area: tableArea, seats };
       try { await update(state => ({ ...state, tables: edit ? state.tables.map(item => item.id === edit.id ? table : item) : [...state.tables, table] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save table.'; }
       if (!edit) {
-        setSelectedTableId(table.id);
         setFilter('All statuses');
-        if (area !== 'All areas') setArea(tableArea);
+        if (activeArea !== 'All areas') setArea(tableArea);
       }
       setEditing(undefined);
       notify('Table saved.');

@@ -59,9 +59,10 @@ export function SearchInput({ value, onChange, placeholder }: { value: string; o
 }
 
 export type Column<T> = { label: string; render: (row: T) => ReactNode; sort?: (row: T) => string | number; numeric?: boolean };
-export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard }: {
+export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard, rowState }: {
   columns: Column<T>[]; rows: T[]; search?: (row: T) => string; placeholder?: string; filters?: ReactNode; empty?: string; pageSize?: number;
   mobileCard?: (row: T) => ReactNode;
+  rowState?: (row: T) => 'pending' | 'complete' | 'closed';
 }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<{ index: number; direction: number }>();
@@ -88,8 +89,8 @@ export function DataTable<T extends { id: string }>({ columns, rows, search, pla
       <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map((column, index) => <th key={column.label} scope="col" className={column.numeric ? 'numeric' : ''}
         aria-sort={sort?.index === index ? (sort.direction === 1 ? 'ascending' : 'descending') : undefined}>
         {column.sort ? <button className="sort-button" onClick={() => { setSort({ index, direction: sort?.index === index ? -sort.direction : 1 }); setPage(0); }}>{column.label}<ArrowDownUp size={12} /></button> : column.label}</th>)}</tr></thead>
-        <tbody>{visibleRows.map(row => <tr key={row.id}>{columns.map(column => <td key={column.label} data-label={column.label} className={column.numeric ? 'numeric' : ''}>{column.render(row)}</td>)}</tr>)}</tbody></table></div>
-      {mobileCard && <ul className="mobile-tickets" aria-label="Tickets">{visibleRows.map(row => <li key={row.id}>{mobileCard(row)}</li>)}</ul>}
+        <tbody>{visibleRows.map(row => <tr key={row.id} data-ticket-state={rowState?.(row)}>{columns.map(column => <td key={column.label} data-label={column.label} className={column.numeric ? 'numeric' : ''}>{column.render(row)}</td>)}</tr>)}</tbody></table></div>
+      {mobileCard && <ul className="mobile-tickets" aria-label="Tickets">{visibleRows.map(row => <li key={row.id} data-ticket-state={rowState?.(row)}>{mobileCard(row)}</li>)}</ul>}
       {results.length > pageSize && <div className="table-foot"><span>{currentPage * pageSize + 1}–{Math.min((currentPage + 1) * pageSize, results.length)} of {results.length}</span><div className="row"><button className="icon-button" aria-label="Previous page" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><ChevronLeft size={17} /></button><button className="icon-button" aria-label="Next page" disabled={currentPage === maxPage} onClick={() => setPage(currentPage + 1)}><ChevronRight size={17} /></button></div></div>}
     </>}
   </div>;
