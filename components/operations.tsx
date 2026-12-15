@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import { ArrowLeft, ArrowRight, ChevronRight, CircleUserRound, Grid2X2, Package, Plus, ShieldCheck, Smartphone, Users } from 'lucide-react';
-import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, companionGoogleMode, contactFullName, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
+import { type Bill, type Business, type Database, type Dish, type Guest, type Role, type Staff, type Table, type Visit, catalogDishTypes, companionGoogleMode, contactFullName, isSampleGuest, methods, occupiesTable, parseMoney, payable, rolePages, roles, rupees, shortDate, sumPayments, timeZone } from '../lib/demo';
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, clickItem, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
@@ -319,44 +319,58 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
 }
 
 export function Menu({ data, role, update, notify }: { data: Database; role: Role; update: Update; notify: (message: string) => void }) {
-  const [tab, setTab] = useState<'Items' | 'Categories'>('Items');
+  const [tab, setTab] = useState<'Items' | 'Categories' | 'Types'>('Items');
   const [category, setCategory] = useState('All categories');
   const [availability, setAvailability] = useState('All availability');
   const [editing, setEditing] = useState<Dish | 'new'>();
   const [newDishCategory, setNewDishCategory] = useState(false);
   const [categoryEdit, setCategoryEdit] = useState<{ name: string }>();
+  const [typeEdit, setTypeEdit] = useState<{ name: string }>();
+  const [dishKind, setDishKind] = useState('');
+  const dishTypes = catalogDishTypes(data.dishes, data.dishTypes);
   const edit = editing === 'new' ? undefined : editing;
   const owner = role === 'Owner';
+  function editDish(dish: Dish | 'new') {
+    setDishKind(dish === 'new' ? dishTypes[0] ?? '' : dish.kind);
+    setNewDishCategory(dish === 'new' && !data.categories.length);
+    setEditing(dish);
+  }
   async function setDishAvailability(dish: Dish) {
     try { await update(state => ({ ...state, dishes: state.dishes.map(item => item.id === dish.id ? { ...item, available: !item.available } : item) })); } catch (error) { notify(error instanceof Error ? error.message : 'Could not update availability.'); return; }
     notify(dish.name + (dish.available ? ' marked sold out.' : ' is available.'));
   }
   const canAddDish = tab === 'Items' && (owner || data.categories.length > 0);
   const categoryExists = (name: string, except?: string) => data.categories.some(item => item !== except && item.toLowerCase() === name.toLowerCase());
-  return <><Title title="Food & pricing" subtitle={owner ? 'Manage your menu, prices, categories and sold-out dishes.' : 'Add dishes to an existing menu category. Ask the owner to edit saved dishes.'}
-    action={<>{owner && <button className={`btn ${canAddDish ? 'secondary' : 'primary'}`} onClick={() => setCategoryEdit({ name: '' })}><Plus size={17} aria-hidden="true" /> Add category</button>}
-      {canAddDish && <button className="btn primary" onClick={() => { setNewDishCategory(!data.categories.length); setEditing('new'); }}><Plus size={17} aria-hidden="true" /> Add dish</button>}</>} />
+  const typeExists = (name: string, except?: string) => dishTypes.some(item => item !== except && item.toLocaleLowerCase('en-IN') === name.toLocaleLowerCase('en-IN'));
+  return <><Title title="Food & pricing" subtitle={owner ? 'Manage dishes, prices, categories and types.' : 'Add dishes using existing menu categories and types.'}
+    action={<>{owner && (tab === 'Types'
+      ? <button className="btn primary" onClick={() => setTypeEdit({ name: '' })}><Plus size={17} aria-hidden="true" /> Add type</button>
+      : <button className={`btn ${canAddDish ? 'secondary' : 'primary'}`} onClick={() => setCategoryEdit({ name: '' })}><Plus size={17} aria-hidden="true" /> Add category</button>)}
+      {canAddDish && <button className="btn primary" onClick={() => editDish('new')}><Plus size={17} aria-hidden="true" /> Add dish</button>}</>} />
     {!owner && !data.categories.length && <p className="hint">The owner needs to create a menu category before you can add a dish.</p>}
-    <div className="chips view-tabs">{(['Items', 'Categories'] as const).map(name => <button key={name} aria-pressed={tab === name} className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{name}</button>)}</div>
+    <div className="chips view-tabs">{(['Items', 'Categories', 'Types'] as const).map(name => <button key={name} aria-pressed={tab === name} className={tab === name ? 'active' : ''} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === 'Items' ? <DataTable rows={data.dishes.filter(dish => (category === 'All categories' || dish.category === category) && (availability === 'All availability' || (availability === 'Available') === dish.available))}
       search={dish => dish.name + ' ' + dish.description} placeholder="Search dishes…" filters={<><select aria-label="Dish category" value={category} onChange={e => setCategory(e.target.value)}>{['All categories', ...data.categories].map(name => <option key={name}>{name}</option>)}</select><select aria-label="Dish availability" value={availability} onChange={e => setAvailability(e.target.value)}><option>All availability</option><option>Available</option><option>Sold out</option></select></>}
       mobileCard={dish => <TicketCard reference={dish.category} guest={dish.name} context={dish.kind}
         status={<Status status={dish.available ? 'Available' : 'Sold out'} />}
         amount={<><b>{rupees(dish.price, true)}</b>{owner && <button className="text-button" aria-label={(dish.available ? 'Mark sold out: ' : 'Mark available: ') + dish.name} onClick={() => setDishAvailability(dish)}>{dish.available ? 'Mark sold out' : 'Make available'}</button>}</>}
-        action="Edit" actionLabel={'Edit ' + dish.name} onOpen={owner ? () => setEditing(dish) : undefined} />}
+        action="Edit" actionLabel={'Edit ' + dish.name} onOpen={owner ? () => editDish(dish) : undefined} />}
       columns={[
-        { label: 'Dish', render: dish => owner ? <button className="text-button" onClick={() => setEditing(dish)}>{dish.name}</button> : <strong>{dish.name}</strong>, sort: dish => dish.name },
+        { label: 'Dish', render: dish => owner ? <button className="text-button" onClick={() => editDish(dish)}>{dish.name}</button> : <strong>{dish.name}</strong>, sort: dish => dish.name },
         { label: 'Category', render: dish => dish.category, sort: dish => dish.category },
         { label: 'Type', render: dish => dish.kind },
         { label: 'Availability', render: dish => <Status status={dish.available ? 'Available' : 'Sold out'} /> },
         { label: 'Price', numeric: true, render: dish => rupees(dish.price, true), sort: dish => dish.price },
         ...(owner ? [{ label: 'Actions', render: (dish: Dish) => <div className="catalog-actions">
-          <button className="btn secondary compact" aria-label={'Edit ' + dish.name} onClick={() => setEditing(dish)}>Edit</button>
+          <button className="btn secondary compact" aria-label={'Edit ' + dish.name} onClick={() => editDish(dish)}>Edit</button>
           <button className="text-button" aria-label={(dish.available ? 'Mark sold out: ' : 'Mark available: ') + dish.name} onClick={() => setDishAvailability(dish)}>{dish.available ? 'Mark sold out' : 'Make available'}</button>
         </div> }] : []),
-      ]} /> : <DataTable rows={data.categories.map(name => ({ id: name, name }))} search={row => row.name} placeholder="Search categories…" columns={[
+      ]} /> : tab === 'Categories' ? <DataTable rows={data.categories.map(name => ({ id: name, name }))} search={row => row.name} placeholder="Search categories…" columns={[
         { label: 'Category', render: row => owner ? <button className="text-button" onClick={() => setCategoryEdit(row)}>{row.name}</button> : <strong>{row.name}</strong>, sort: row => row.name },
         { label: 'Dishes', numeric: true, render: row => data.dishes.filter(dish => dish.category === row.name).length },
+      ]} /> : <DataTable rows={dishTypes.map(name => ({ id: name, name }))} search={row => row.name} placeholder="Search dish types…" columns={[
+        { label: 'Type', render: row => owner ? <button className="text-button" onClick={() => setTypeEdit(row)}>{row.name}</button> : <strong>{row.name}</strong>, sort: row => row.name },
+        { label: 'Dishes', numeric: true, render: row => data.dishes.filter(dish => dish.kind === row.name).length },
       ]} />}
     {editing && <Dialog title={edit ? 'Edit dish' : 'Add dish'} close={() => setEditing(undefined)}><Form close={() => setEditing(undefined)} onSave={async form => {
       const price = parseMoney(fieldValue(form, 'price')), name = fieldValue(form, 'name');
@@ -365,14 +379,22 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
       const creatingCategory = owner && !edit && newDishCategory;
       const dishCategory = fieldValue(form, creatingCategory ? 'newCategory' : 'category');
       if (creatingCategory && (dishCategory.toLowerCase() === 'all categories' || categoryExists(dishCategory))) return 'Enter a unique category name.';
-      const dish: Dish = { id: edit?.id ?? recordId('dish'), name, price, category: dishCategory, description: fieldValue(form, 'description'), available: form.has('available'), kind: fieldValue(form, 'kind') as Dish['kind'] };
+      const creatingType = owner && !dishKind;
+      const kind = creatingType ? fieldValue(form, 'newType') : dishKind;
+      if (!kind || creatingType && typeExists(kind)) return 'Enter a unique dish type name.';
+      const dish: Dish = { id: edit?.id ?? recordId('dish'), name, price, category: dishCategory, description: fieldValue(form, 'description'), available: form.has('available'), kind };
       try { await update(state => ({ ...state, ...(creatingCategory ? { categories: [...state.categories, dishCategory] } : {}),
+        ...(creatingType ? { dishTypes: [...catalogDishTypes(state.dishes, state.dishTypes), kind] } : {}),
         dishes: edit ? state.dishes.map(item => item.id === dish.id ? dish : item) : [...state.dishes, dish] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save dish.'; } setEditing(undefined); notify('Dish saved.');
     }}><Field label="Dish name" wide><input name="name" required defaultValue={edit?.name} /></Field>
       {owner && !edit && data.categories.length > 0 && <label className="check-field wide"><input type="checkbox" checked={newDishCategory} onChange={event => setNewDishCategory(event.target.checked)} /> Create a category for this dish</label>}
       {owner && !edit && newDishCategory ? <Field label="New category name"><input name="newCategory" required maxLength={80} /></Field>
         : <Field label="Category"><select name="category" defaultValue={edit?.category}>{data.categories.map(name => <option key={name}>{name}</option>)}</select></Field>}
-      <Field label="Type"><select name="kind" defaultValue={edit?.kind}><option>Non-veg</option><option>Egg</option><option>Veg</option></select></Field><Field label="Price (₹)"><input name="price" inputMode="decimal" required defaultValue={edit ? edit.price / 100 : undefined} /></Field><Field label="Description" wide><textarea name="description" rows={2} defaultValue={edit?.description} /></Field><label className="check-field"><input type="checkbox" name="available" defaultChecked={edit?.available ?? true} /> Available to order</label></Form></Dialog>}
+      <Field label="Type"><select name="kind" value={dishKind} onChange={event => setDishKind(event.target.value)}>
+        {dishTypes.map(kind => <option key={kind}>{kind}</option>)}{owner && <option value="">Create a new type…</option>}
+      </select></Field>
+      {owner && !dishKind && <Field label="New type name"><input name="newType" required maxLength={60} placeholder="e.g. Vegan" /></Field>}
+      <Field label="Price (₹)"><input name="price" inputMode="decimal" required defaultValue={edit ? edit.price / 100 : undefined} /></Field><Field label="Description" wide><textarea name="description" rows={2} defaultValue={edit?.description} /></Field><label className="check-field"><input type="checkbox" name="available" defaultChecked={edit?.available ?? true} /> Available to order</label></Form></Dialog>}
     {categoryEdit && <Dialog title={categoryEdit.name ? 'Edit category' : 'Add category'} close={() => setCategoryEdit(undefined)}><Form close={() => setCategoryEdit(undefined)} onSave={async form => {
       const name = fieldValue(form, 'name');
       if (!name || name.toLowerCase() === 'all categories' || categoryExists(name, categoryEdit.name)) return 'Enter a unique category name.';
@@ -380,6 +402,19 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
       if (category === categoryEdit.name) setCategory(name);
       setCategoryEdit(undefined); notify('Category saved.');
     }}><Field label="Category name" wide><input name="name" required maxLength={80} defaultValue={categoryEdit.name} /></Field></Form></Dialog>}
+    {typeEdit && <Dialog title={typeEdit.name ? 'Rename dish type' : 'Add dish type'} close={() => setTypeEdit(undefined)}><Form close={() => setTypeEdit(undefined)} onSave={async form => {
+      const name = fieldValue(form, 'name');
+      if (!name || typeExists(name, typeEdit.name)) return 'Enter a unique dish type name.';
+      try {
+        await update(state => {
+          const types = catalogDishTypes(state.dishes, state.dishTypes);
+          return { ...state, dishTypes: typeEdit.name ? types.map(type => type === typeEdit.name ? name : type) : [...types, name],
+            dishes: typeEdit.name ? state.dishes.map(dish => dish.kind === typeEdit.name ? { ...dish, kind: name } : dish) : state.dishes };
+        });
+      } catch (error) { return error instanceof Error ? error.message : 'Could not save the dish type.'; }
+      setTypeEdit(undefined);
+      notify('Dish type saved.');
+    }}><Field label="Type name" wide><input name="name" required maxLength={60} defaultValue={typeEdit.name} /></Field></Form></Dialog>}
   </>;
 }
 

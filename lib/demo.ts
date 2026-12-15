@@ -27,7 +27,11 @@ export const timeZone = 'Asia/Kolkata';
 export const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 export type PaymentReversal = { id: string; payment: Payment; date: string; at: string; reason: string; actor: string };
 export type Payment = { amount: number; method: Method; date: string };
-export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: 'Non-veg' | 'Egg' | 'Veg'; description: string };
+export const defaultDishTypes = ['Non-veg', 'Egg', 'Veg'] as const;
+export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: string; description: string };
+export function catalogDishTypes(dishes: Dish[], saved?: string[]) {
+  return saved ?? [...new Set([...defaultDishTypes, ...dishes.map(dish => dish.kind)])];
+}
 export type Line = { id: string; name: string; price: number; quantity: number; note?: string; priceReason?: string; servedQuantity?: number };
 export const contactNoteMaxLength = 3000;
 export type Guest = { id: string; name: string; middleName?: string | null; surname?: string | null; phone: string; phoneOriginal?: string | null; notes: string; contactNote?: string; companions: {id?: string; name: string; surname?: string | null; phone: string; phoneOriginal?: string | null; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; archivedAt?: string };
@@ -63,7 +67,7 @@ export type Business = { name: string; address: string; phone: string; gstin: st
 export type Discount = { kind: 'percent' | 'amount'; value: number; reason: string; subtotal: number; approver?: string; pending: boolean };
 export const defaultStaffDiscountLimit = 10;
 export type Staff = { id: string; name: string; role: Role; active: boolean };
-export type Database = { guests: Guest[]; dishes: Dish[]; categories: string[]; tables: Table[]; orders: Visit[]; bills: Bill[]; business: Business; staff: Staff[]; refunds?: Refund[] };
+export type Database = { guests: Guest[]; dishes: Dish[]; categories: string[]; dishTypes?: string[]; tables: Table[]; orders: Visit[]; bills: Bill[]; business: Business; staff: Staff[]; refunds?: Refund[] };
 export const refundTotal = (refunds: Refund[], billId: string) => refunds.filter(refund => refund.billId === billId).reduce((sum, refund) => sum + refund.amount, 0);
 export const occupiesTable = (visit: Visit) => Boolean(visit.table) && visit.kind !== 'Parcel' && !visit.guestLeftAt &&
   (visit.status === 'Draft' || visit.status === 'Open' || visit.status === 'Billed' && Boolean(visit.takenAt));
@@ -155,7 +159,7 @@ const bills: Bill[] = Array.from({ length: 26 }, (_, index) => {
   return { id: 'SR-' + (153 - index), date, time: order.time, order, payments: [{ amount: totals(items, business.taxRate).total, method: methods[index % methods.length], date }], business, taxRate: business.taxRate, tableName: tables[(index + 2) % tables.length].name };
 });
 export const initialData: Database = {
-  guests, dishes, categories: ['Seafood', 'Mains', 'Sides', 'Desserts', 'Drinks'], tables,
+  guests, dishes, categories: ['Seafood', 'Mains', 'Sides', 'Desserts', 'Drinks'], dishTypes: [...defaultDishTypes], tables,
   orders: [...openOrders, ...bills.map(bill => bill.order)], bills, business,
   staff: [...roles.map((role, index) => ({ id: 's' + index, name: roleNames[role], role, active: true })), { id: 's2', name: 'Arun Kumar', role: 'Staff', active: true }],
 };

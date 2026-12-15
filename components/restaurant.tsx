@@ -192,9 +192,9 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   async function updateCatalog(value: SetStateAction<Database>): Promise<void> {
     const next = typeof value === 'function' ? value(database) : value;
     if (!connected) { update(next); return; }
-    const result = await requestMutation('catalog', { dishes: next.dishes, categories: next.categories, tables: next.tables, revision: catalogRevision.current });
+    const result = await requestMutation('catalog', { dishes: next.dishes, categories: next.categories, dishTypes: next.dishTypes, tables: next.tables, revision: catalogRevision.current });
     catalogRevision.current = result.revision;
-    update(state => ({ ...state, dishes: result.dishes, categories: result.categories, tables: result.tables }));
+    update(state => ({ ...state, dishes: result.dishes, categories: result.categories, dishTypes: result.dishTypes, tables: result.tables }));
   }
   useEffect(() => {
     if (!connected || !selectedBillId) return;

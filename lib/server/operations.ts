@@ -7,7 +7,7 @@ import type { ClientSession } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
 import { connectDatabase } from './database';
 import { AuditModel, BusinessModel, CatalogModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, RoomCommandModel, UserModel, ensureReadIndexes } from './models';
-import { discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sessions, sumPayments, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
+import { catalogDishTypes, discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sessions, sumPayments, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
 import { parseContactPhone } from '../phone';
 import { customerBillDetailsDiffer } from '../bill-visit-details';
 import { roomBillItemGroups } from '../room-food-preview';
@@ -39,15 +39,17 @@ const visitInput = z.object({
   readyForBilling: z.boolean().optional(), staffId: key.optional(), guestDetails: z.enum(['Pending', 'Collected', 'Skipped']).optional(),
   items: z.array(line).max(150), status: z.enum(['Draft', 'Open', 'Upcoming', 'Billed', 'Cancelled']),
 });
+const dishType = text.trim().min(1).max(60);
 export const catalogInput = z.object({
   revision: z.number().int().nonnegative(),
   dishes: z.array(z.object({ id: key.min(1), name: text.trim().min(1).max(120), category: text.trim().min(1).max(80), price: money.refine(value => value > 0),
-    available: z.boolean(), kind: z.enum(['Non-veg', 'Egg', 'Veg']), description: text.max(500) })).max(1000),
+    available: z.boolean(), kind: dishType, description: text.max(500) })).max(1000),
   categories: z.array(text.trim().min(1).max(80)).max(100),
+  dishTypes: z.array(dishType).min(1).max(100).optional(),
   tables: z.array(z.object({ id: key.min(1), name: text.trim().min(1).max(80), seats: z.number().int().min(1).max(99), area: text.trim().min(1).max(80) })).max(200),
 });
 const emptyCatalog = { dishes: [], categories: [], tables: [] };
-type Catalog = Pick<Database, 'dishes' | 'categories' | 'tables'>;
+type Catalog = Pick<Database, 'dishes' | 'categories' | 'dishTypes' | 'tables'>;
 const event = (user: WorkspaceUser, action: string, detail?: string) => ({ id: randomUUID(), at: new Date().toISOString(), actor: user.name, action, detail });
 // BSON Mixed fields can otherwise turn JavaScript undefined into null, which
 // breaks subsequent validated edits of optional visit fields.
@@ -70,7 +72,8 @@ export async function transaction<T>(work: (session: ClientSession) => Promise<T
 }
 export async function catalog(session?: ClientSession) {
   const value = await CatalogModel.findById('restaurant').session(session ?? null).lean();
-  return { ...(value?.payload ?? emptyCatalog) as Catalog, revision: value?.revision ?? 0 };
+  const saved = (value?.payload ?? emptyCatalog) as Catalog;
+  return { ...saved, dishTypes: catalogDishTypes(saved.dishes, saved.dishTypes), revision: value?.revision ?? 0 };
 }
 export async function business(session?: ClientSession): Promise<Business> {
   const value = await BusinessModel.findById('restaurant').session(session ?? null).lean();
@@ -166,14 +169,18 @@ export async function saveCatalog(input: unknown, user: WorkspaceUser) {
   return transaction(async session => {
     const previous = await catalog(session);
     if (previous.revision !== value.revision) throw conflict();
+    const dishTypes = value.dishTypes ?? previous.dishTypes;
+    unique(dishTypes, 'dish type names');
+    if (value.dishes.some(dish => !dishTypes.includes(dish.kind))) throw new ApiError(400, 'Choose an existing type for every dish.');
     const previousDishIds = new Set(previous.dishes.map(dish => dish.id));
     const addedDishes = value.dishes.filter(dish => !previousDishIds.has(dish.id));
     const nextTables = new Map(value.tables.map(table => [table.id, table]));
     if (user.role !== 'Owner') {
       const existingDishes = value.dishes.filter(dish => previousDishIds.has(dish.id));
       if (!isDeepStrictEqual(previous.dishes, existingDishes) || !isDeepStrictEqual(previous.categories, value.categories)
+        || !isDeepStrictEqual(previous.dishTypes, dishTypes)
         || previous.tables.some(table => !isDeepStrictEqual(table, nextTables.get(table.id)))) {
-        throw new ApiError(403, 'Staff can add dishes and tables. Ask the owner to edit existing dishes, categories or tables.');
+        throw new ApiError(403, 'Staff can add dishes using saved categories and types. Ask the owner to manage existing dishes, categories, types or tables.');
       }
     }
     const reducedTableIds = previous.tables.filter(table => (nextTables.get(table.id)?.seats ?? 0) < table.seats).map(table => table.id);
@@ -186,7 +193,8 @@ export async function saveCatalog(input: unknown, user: WorkspaceUser) {
           nextTables.get(id)!.seats < order.covers + (order.extraCovers ?? 0)))) throw new ApiError(409, 'A current order needs this table and its existing seats.');
       }
     }
-    const { revision, ...payload } = value;
+    const { revision, ...fields } = value;
+    const payload = { ...fields, dishTypes };
     await CatalogModel.updateOne({ _id: 'restaurant' }, { $set: { payload, revision: revision + 1 } }, { upsert: true, session });
     await AuditModel.create([{ actor: user.name, action: addedDishes.length ? 'Dishes added to menu' : 'Menu / tables updated',
       entityId: 'catalog', detail: addedDishes.map(dish => dish.name).join(', ').slice(0, 500) }], { session });
