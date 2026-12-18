@@ -1,5 +1,4 @@
 import 'server-only';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { type Bill, type Visit, emptyVisit, serviceDay } from '../demo';
 import { visibleBill } from './bill-visibility';
@@ -77,16 +76,21 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
   const request = command.parse(input);
   const action = request.data;
   return transaction(async session => {
+    // Keep this cache inside the callback: transaction retries need a fresh snapshot.
+    let menu: Awaited<ReturnType<typeof catalog>> | undefined;
+    const loadMenu = async () => menu ??= await catalog(session);
     const signature = JSON.stringify(request);
     const receipt = await RoomCommandModel.findById(request.requestId).session(session).lean();
     if (receipt) {
       if (receipt.signature !== signature) fail('This submission ID was already used.');
-      const saved = await OrderModel.findById(receipt.orderId).session(session).lean();
+      const saved = await OrderModel.findById(receipt.orderId).select('room status occupied revision').session(session).lean();
       if (!saved?.room || saved.status !== 'Cancelled' && !canRead(saved, user)) fail('This food bill is no longer available.');
       const account = saved.room as RoomFoodAccount;
       return { account: { ...account, bill: visibleBill(account.bill, user.role), revision: saved.revision }, removed: saved.status === 'Cancelled' };
     }
-    const row = request.id ? await OrderModel.findById(request.id).session(session).lean() : null;
+    // Only an issued bill's table release reuses the saved reporting snapshot.
+    const fields = 'room status occupied revision' + (action.type === 'release' ? ' payload' : '');
+    const row = request.id ? await OrderModel.findById(request.id).select(fields).session(session).lean() : null;
     const saved = row?.room as RoomFoodAccount | undefined;
     if (action.type === 'open' ? Boolean(request.id) : !saved || !row || !canRead(row, user) || row.status === 'Cancelled') fail('This food bill is no longer available.');
     if (row && row.revision !== request.revision) fail('This food bill changed on another device. Refresh it and review before submitting again.');
@@ -122,10 +126,12 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       if (next.date > serviceDay()) fail('Choose a meal date up to today.');
       if (new Set(next.items.map(item => item.id)).size !== next.items.length) fail('Combine duplicate dish rows.');
       if (previous && previous.status !== 'Draft' && !next.changeReason) fail('Enter a reason for changing the saved meal.');
-      const menu = await catalog(session);
+      const menu = await loadMenu();
+      const dishes = new Map(menu.dishes.map(dish => [dish.id, dish]));
+      const previousItems = new Map(previous?.items.map(item => [item.id, item]));
       for (const item of next.items) {
-        const old = previous?.items.find(row => row.id === item.id);
-        const dish = menu.dishes.find(row => row.id === item.id);
+        const old = previousItems.get(item.id);
+        const dish = dishes.get(item.id);
         if (!old && !dish && !item.id.startsWith('special-')) fail('A selected dish is no longer on the menu.');
         if (dish && !dish.available && item.quantity > (old?.quantity ?? 0)) fail(dish.name + ' is sold out.');
         if (item.price !== (old?.price ?? dish?.price) && !item.priceReason?.trim()) fail('Enter a reason for the changed dish price.');
@@ -201,8 +207,9 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
     const held = removed ? [] : account.meals.filter(item => item.table && !item.tableReleased && item.status !== 'Draft').map(item => item.table);
     if (new Set(held).size !== held.length) fail('Finish dining before assigning that table to another meal.');
     if (held.length && (action.type === 'meal' || action.type === 'details')) {
-      const menu = await catalog(session);
-      if (held.some(id => !menu.tables.some(table => table.id === id && table.seats >= account.guests))) fail('Choose an existing dining table with enough seats.');
+      const menu = await loadMenu();
+      const suitableTables = new Set(menu.tables.filter(table => table.seats >= account.guests).map(table => table.id));
+      if (held.some(id => !suitableTables.has(id))) fail('Choose an existing dining table with enough seats.');
       if (await OrderModel.exists({ _id: { $ne: account.id }, $or: [{ occupied: true, table: { $in: held } }, { roomTables: { $in: held } }] }).session(session)) fail('A selected table is occupied. Choose another table.');
     }
     const totals = roomTotals(account);

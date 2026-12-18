@@ -184,7 +184,7 @@ export function contactInput(raw: unknown): Contact {
   if (value.middleName !== undefined && (typeof value.middleName !== 'string' || value.middleName.trim().length > 120)) {
     throw new ContactError(400, 'Middle name must be 120 characters or fewer.');
   }
-  if (value.note.length > contactNoteMaxLength) throw new ContactError(400, 'Phone contact note must be 3,000 characters or fewer.');
+  if (value.note.length > contactNoteMaxLength) throw new ContactError(400, 'Phone contact note must be 10,000 characters or fewer.');
   const additionalPhones = value.additionalPhones ?? [];
   if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
     !item || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 120 ||

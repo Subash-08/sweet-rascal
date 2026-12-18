@@ -38,7 +38,7 @@ function readPerson(person: GooglePerson, checks = reviewPersonPhones(person)): 
   const { name, middleName, surname } = googleNameParts(person.names);
   const contactNote = person.biographies?.[0]?.value?.trim() ?? '';
   if (!name || [name, middleName, surname].some(part => part.length > 120)) return 'Review the name fields in Google Contacts.';
-  if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 3,000 characters.';
+  if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 10,000 characters.';
   const numbers = person.phoneNumbers ?? [];
   const primary = numbers.findIndex(number => number.metadata?.primary);
   const phones = checks.map(storagePhone);

@@ -34,6 +34,7 @@ export function ContactNote({ initial, onActiveChange }: {
   const field = useRef<HTMLTextAreaElement>(null);
   const session = useRef<Recognition | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [length, setLength] = useState(initial?.length ?? 0);
   const [state, setState] = useState<DictationState>('idle');
   const [feedback, setFeedback] = useState<{ message: string; fallback?: boolean }>();
 
@@ -64,7 +65,7 @@ export function ContactNote({ initial, onActiveChange }: {
   function start() {
     if (session.current) return;
     if ((field.current?.value.length ?? 0) >= contactNoteMaxLength) {
-      setFeedback({ message: 'The note has reached 3,000 characters. Shorten it before dictating.' });
+      setFeedback({ message: 'The note has reached 10,000 characters. Shorten it before dictating.' });
       return;
     }
     const browser = window as Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
@@ -83,7 +84,7 @@ export function ContactNote({ initial, onActiveChange }: {
         const separator = note.value.trim() && !/\s$/.test(note.value) ? '\n' : '';
         const space = contactNoteMaxLength - note.value.length - separator.length;
         const addition = transcript.slice(0, Math.max(0, space)).replace(/[\uD800-\uDBFF]$/, '');
-        if (addition) note.value += separator + addition;
+        if (addition) { note.value += separator + addition; setLength(note.value.length); }
         return addition;
       }
       recognition.lang = 'en-IN';
@@ -109,7 +110,7 @@ export function ContactNote({ initial, onActiveChange }: {
         if (!transcript) { finish(errors['no-speech'], true); return; }
         const addition = addTranscript();
         finish(addition === transcript ? 'Text added. Review it before saving.' :
-          addition ? 'Text added up to the 3,000-character limit. Review it before saving.' : 'There is no room to add text. Shorten the note and try again.');
+          addition ? 'Text added up to the 10,000-character limit. Review it before saving.' : 'There is no room to add text. Shorten the note and try again.');
       };
       setFeedback(undefined);
       onActiveChange(true);
@@ -122,7 +123,8 @@ export function ContactNote({ initial, onActiveChange }: {
 
   return <div className="field wide">
     <label htmlFor={id}>Phone contact note</label>
-    <textarea ref={field} id={id} name="contactNote" rows={2} maxLength={contactNoteMaxLength} defaultValue={initial} />
+    <textarea ref={field} id={id} name="contactNote" rows={4} maxLength={contactNoteMaxLength} defaultValue={initial} onChange={event => setLength(event.target.value.length)} aria-describedby={id + '-limit'} />
+    <small className="hint" id={id + '-limit'}>{length.toLocaleString('en-IN')} / 10,000 characters</small>
     <div className="title-actions contact-note-actions">
       {state === 'idle' ? <button type="button" className="btn secondary compact" onClick={start}><Mic size={16} aria-hidden="true" />Dictate note</button> :
         <>

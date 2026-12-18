@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, SlidersHorizontal, Trash2, Users, Utensils } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Banknote, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, Smartphone, SlidersHorizontal, Trash2, Users, Utensils } from 'lucide-react';
 import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, mealSessionAt, methods, parseMoney, rupees, serviceDay, sessions, shortDate, sumPayments, totals } from '../lib/demo';
 import { type RoomAdjustment, type RoomFoodAccount, type RoomFoodPreview, type RoomMeal, roomAdjustmentNeedsReview, roomEvent, roomInvoice, roomItems, roomPriceAdjustment, roomSampleMenu, roomTime, roomTotals } from '../lib/room-food-preview';
 import { readRoomFoodPreview, roomFoodPreviewKey, seedRoomFood } from '../lib/room-food-preview';
@@ -18,6 +18,7 @@ import { workspaceRequest } from '../lib/workspace-client';
 import type { RoomAction } from '../lib/server/room-food';
 import Link from 'next/link';
 import '../app/room-food.css';
+import '../app/order-workspace.css';
 
 const money = (amount: number) => rupees(amount);
 type View = 'Open bills' | 'Issued bills' | 'Payments' | 'Customers' | 'Activity' | 'Sales';
@@ -244,6 +245,11 @@ export function RoomGuestFood({ role, manageBilling = role === 'Owner', business
       connected={Boolean(connected)} recover={async () => { await submit(undefined, current.current.accounts.find(row => row.id === payment.id)); }}
       account={preview.accounts.find(account => account.id === payment.id)!} settle={payment.settle} close={() => setPayment(undefined)}
       reviewDraft={meal => { setPayment(undefined); setMealEditor({ accountId: payment.id, meal }); }}
+      reverse={connected && manageBilling ? async (index, reason) => {
+        const account = current.current.accounts.find(row => row.id === payment.id);
+        if (!account || account.bill) return 'This food bill is already issued.';
+        await submit({ type: 'reverse-payment', index, reason }, account);
+      } : undefined}
       adjust={manageBilling ? async discount => {
         const account = current.current.accounts.find(row => row.id === payment.id);
         if (!account || account.bill) return 'This food bill is already issued.';
@@ -326,6 +332,7 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
       setError('Choose an available table with enough seats or clear the selection.'); return;
     }
     if (!items.length || items.some(line => !Number.isSafeInteger(line.price) || line.price < 0 || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 99)) { setError('Add at least one dish and check its price and quantity.'); return; }
+    if (items.some(line => menu.some(dish => dish.id === line.id && !dish.available) && line.quantity > (initial?.items.find(item => item.id === line.id)?.quantity ?? 0))) { setError('A selected dish is sold out. Keep its saved quantity or reduce it.'); return; }
     if (lines.some(line => parseMoney(line.priceInput) !== line.originalPrice && !line.priceReason?.trim())) { setError('Enter a reason for each changed price.'); return; }
     if (initial && initial.status !== 'Draft' && !reason.trim()) { setError('Enter a reason for changing this saved meal.'); return; }
     mealId.current ??= crypto.randomUUID();
@@ -369,11 +376,11 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
         </div>}
         <div className="rf-meal-filter">
           <Field label="Search dishes"><input type="search" placeholder="Search by dish name" value={search} onChange={event => setSearch(event.target.value)} /></Field>
-          <Field label="Category"><select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(value => <option key={value}>{value}</option>)}</select></Field>
+          <div className="category-tabs rf-category-tabs" role="group" aria-label="Dish category">{categories.map(value => <button type="button" key={value} className={category === value ? 'active' : ''} aria-pressed={category === value} onClick={() => setCategory(value)}>{value === 'All' ? 'All dishes' : value}</button>)}</div>
         </div>
         <div className="rf-menu-results">
           {!visibleDishes.length && <Empty title="No dishes match" detail="Try another search or add a custom dish." />}
-          {visibleDishes.map(dish => <button type="button" key={dish.id} className="rf-menu-dish"
+          {visibleDishes.map(dish => { const quantity = lines.find(line => line.id === dish.id)?.quantity ?? 0; return <button type="button" key={dish.id} className="rf-menu-dish" data-in-order={quantity > 0 ? '' : undefined} aria-label={dish.name + (quantity ? ', ' + quantity + ' in meal' : '')}
             disabled={!dish.available || lines.some(line => line.id === dish.id && line.quantity >= 99)}
             onClick={() => {
               setLines(current => current.some(line => line.id === dish.id)
@@ -381,14 +388,13 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
                 : [...current, { id: dish.id, name: dish.name, price: dish.price, originalPrice: dish.price, priceInput: (dish.price / 100).toFixed(2), quantity: 1 }]);
               setError('');
             }}>
-            <span><strong>{dish.name}</strong><small>{dish.available ? dish.category : 'Sold out'}</small></span>
-            <b>{money(dish.price)}</b>
-            <span className="rf-menu-add" aria-hidden="true"><Plus size={17} /></span>
-          </button>)}
+            <span><strong>{dish.name}</strong><small>{dish.available ? dish.description : 'Sold out'}</small></span>
+            <span className="rf-dish-bottom"><b>{money(dish.price)}</b><span className="rf-dish-controls">{quantity > 0 && <span className="rf-dish-count">{quantity}x</span>}<span className="rf-menu-add" aria-hidden="true"><Plus size={17} /></span></span></span>
+          </button>; })}
         </div>
       </section>
       <section aria-label="Selected dishes">
-        <div className="section-head rf-editor-head"><h3>Selected dishes</h3><span className="count">{items.length}</span></div>
+        <div className="section-head rf-editor-head"><h3>Selected dishes</h3><span className="count">{items.reduce((sum, line) => sum + line.quantity, 0)} items</span></div>
         {!lines.length && <Empty title="No dishes added" detail="Tap a dish to add it to this meal." />}
         <div className="rf-meal-lines">
           {lines.map(line => <div className="rf-selected-dish" key={line.id}>
@@ -416,18 +422,19 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
         <button className="btn secondary" disabled={saving} onClick={requestClose}>Cancel</button>
         {(!initial || initial.status === 'Draft') && <button className="btn secondary" disabled={saving} onClick={() => persist('Draft')}>Save draft</button>}
         <button className="btn secondary" disabled={saving} onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken', true)}>Save &amp; settle</button>
-        <button className="btn primary" disabled={saving} onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken')}>Save meal</button>
+        <button className="btn primary" disabled={saving} onClick={() => persist(initial?.status === 'Food served' ? 'Food served' : 'Order taken')}>{saving ? 'Saving meal…' : 'Save meal'}</button>
       </div>
     </div>
   </Dialog>;
 }
 
-function RoomFoodPayment({ account, settle, record, issue, close, connected, recover, adjust, reviewDraft }: {
+function RoomFoodPayment({ account, settle, record, issue, close, connected, recover, adjust, reviewDraft, reverse }: {
   connected: boolean; recover: () => Promise<void>; account: RoomFoodAccount; settle: boolean;
   record: (amount: number, method: Method) => string | void | Promise<string | void>;
   issue: (confirmedServed: boolean, gstReviewReason?: string | null) => string | void | Promise<string | void>;
   adjust?: (discount?: RoomAdjustment) => Promise<string | void>;
   reviewDraft: (meal: RoomMeal) => void;
+  reverse?: (index: number, reason: string) => Promise<string | void>;
   close: () => void;
 }) {
   const amounts = roomTotals(account);
@@ -436,32 +443,55 @@ function RoomFoodPayment({ account, settle, record, issue, close, connected, rec
   const [error, setError] = useState('');
   const [served, setServed] = useState(false);
   const [adjusting, setAdjusting] = useState(false);
+  const [reversal, setReversal] = useState<number>();
+  const [reverseReason, setReverseReason] = useState('');
   const [gstReviewOverride, setGstReviewOverride] = useState<{ reason?: string }>();
   const defaultGstReview = account.payments.some(payment => payment.method === 'UPI' && payment.amount > 0) ||
     amounts.balance > 0 && method === 'UPI';
   const gstReviewReason = gstReviewOverride ? gstReviewOverride.reason : defaultGstReview ? '' : undefined;
   const [saving, setSaving] = useState(false);
+  const paymentLock = useRef(false);
+  const [operation, setOperation] = useState('');
+  const entered = input.trim() ? parseMoney(input) : amounts.balance;
+  const cashChange = method === 'Cash' && entered > amounts.balance;
   async function perform(action: () => string | void | Promise<string | void>, after?: () => void) {
-    if (saving) return;
+    if (paymentLock.current) return;
+    paymentLock.current = true;
     setSaving(true); setError('');
     try { const error = await action(); if (error) setError(error); else after?.(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save.'); }
-    finally { setSaving(false); }
+    finally { paymentLock.current = false; setSaving(false); setOperation(''); }
   }
   const recovering = connected && hasPendingPayment(account.id);
   const adjustmentBlocked = roomAdjustmentNeedsReview(account, amounts.subtotal);
   const drafts = account.meals.filter(meal => meal.status === 'Draft');
   const unserved = account.meals.some(meal => meal.status === 'Order taken');
-  return <><Dialog title={settle ? 'Settle food bill' : 'Record partial payment'} description={'Room ' + account.room + ' · ' + account.guest} close={() => { if (!saving) close(); }}>
-    <dl className="totals">{amounts.saving > 0 && <><div><dt>Food subtotal</dt><dd>{money(amounts.subtotal)}</dd></div><div><dt>Discount</dt><dd>−{money(amounts.saving)}</dd></div></>}
-      <div><dt>Grand total</dt><dd>{money(amounts.total)}</dd></div><div><dt>Already paid</dt><dd>{money(amounts.paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(amounts.balance)}</dd></div></dl>
+  return <><Dialog title={settle ? 'Settle food bill' : 'Record partial payment'} description={'Room ' + account.room + ' · ' + account.guest} large close={() => { if (!saving) close(); }}>
+    <div className="ow-checkout rf-settlement" aria-busy={saving} inert={saving}>
+    <section className="ow-checkout-summary" aria-label="Bill review">
+    <details className="ow-checkout-review" open><summary>Review dishes <span>{roomItems(account).reduce((sum, line) => sum + line.quantity, 0)} items</span></summary>
+      {account.meals.filter(meal => meal.status !== 'Draft').map(meal => <div key={meal.id}><div className="section-head"><h4>{meal.session} · {shortDate(meal.date)} · {meal.time}</h4><button className="text-button" disabled={saving || recovering} onClick={() => reviewDraft(meal)} aria-label={'Edit ' + meal.session + ' meal'}><Edit3 size={14} />Edit meal</button></div><ul>{meal.items.map(line => <li key={line.id}><span>{line.quantity} × {line.name}<small className="checkout-unit">{money(line.price)} each</small></span><b>{money(line.price * line.quantity)}</b></li>)}</ul></div>)}
+    </details>
+    <dl className="totals"><div><dt>Food subtotal</dt><dd>{money(amounts.subtotal)}</dd></div>{amounts.saving > 0 && <div><dt>Discount</dt><dd>−{money(amounts.saving)}</dd></div>}<div><dt>CGST ({account.taxRate}%)</dt><dd>{money(amounts.tax)}</dd></div><div><dt>SGST ({account.taxRate}%)</dt><dd>{money(amounts.tax)}</dd></div>
+      {amounts.roundOff !== 0 && <div><dt>Round-off</dt><dd>{money(amounts.roundOff)}</dd></div>}<div><dt>Grand total</dt><dd>{money(amounts.total)}</dd></div><div><dt>Already paid</dt><dd>{money(amounts.paid)}</dd></div><div className="total-line"><dt>Balance</dt><dd>{money(amounts.balance)}</dd></div></dl>
     {adjust && <button type="button" className="btn secondary" disabled={saving || recovering} onClick={() => setAdjusting(true)}><SlidersHorizontal size={16} aria-hidden="true" />{adjustmentBlocked ? 'Review price adjustment' : 'Price adjustment'}</button>}
     {adjustmentBlocked && <p className="rf-warning">The meal subtotal changed. Billing access is required to review the price adjustment before payment or issuing.</p>}
+    </section><section className="ow-checkout-payment" aria-label="Payment">
+    {account.payments.length > 0 && <section aria-label="Recorded payments"><h3>Recorded payments</h3>{account.payments.map((row, index) => <div className="payment-row" key={row.id}><Check size={16} /><span>{row.method}</span><b>{money(row.amount)}</b>{reverse && !recovering && <button className="icon-button" aria-label={'Reverse ' + row.method + ' payment'} onClick={() => { setReversal(index); setReverseReason(''); }}><Trash2 size={15} /></button>}</div>)}</section>}
     {recovering && <div className="rf-warning"><p>Check the previous payment before entering another.</p><button className="btn secondary" disabled={saving} onClick={() => void perform(recover)}>Check or retry payment</button></div>}
-    {amounts.balance > 0 && !recovering && !adjustmentBlocked && <form onSubmit={event => { event.preventDefault(); void perform(() => record(parseMoney(input), method), () => setInput('')); }}><Field label="Payment method"><select value={method} onChange={event => {
-      setMethod(event.target.value as Method);
-      setGstReviewOverride(undefined);
-    }}>{methods.map(value => <option key={value}>{value}</option>)}</select></Field><Field label="Payment amount (₹)"><input inputMode="decimal" placeholder="Enter amount" value={input} onChange={event => setInput(event.target.value)} required /></Field><button className="text-button" type="button" onClick={() => setInput(String(amounts.balance / 100))}>Fill balance</button><p className="hint">Record each Cash or UPI payment separately. Extra money is not added to the bill.</p><button className="btn primary" type="submit" disabled={saving}>Record payment</button></form>}
+    {amounts.balance > 0 && !recovering && !adjustmentBlocked && <form className="ow-payment-form" onSubmit={event => {
+      event.preventDefault();
+      if (!Number.isSafeInteger(entered) || entered <= 0 || entered > amounts.balance && !cashChange) { setError('Enter a payment amount up to the remaining balance.'); return; }
+      setOperation('Recording payment…');
+      void perform(() => record(cashChange ? amounts.balance : entered, method), () => setInput(''));
+    }}><h3>Record payment</h3><div className="pay-methods" role="group" aria-label="Payment method">{methods.map(value => <button type="button" key={value} aria-pressed={method === value} className={method === value ? 'selected' : ''} onClick={() => {
+      if (method !== value) setGstReviewOverride(undefined);
+      setMethod(value); setError('');
+    }}>{value === 'Cash' ? <Banknote size={19} /> : <Smartphone size={19} />}{value}</button>)}</div>
+      <Field label="Payment amount (₹)"><input inputMode="decimal" placeholder="Enter amount" value={input} onChange={event => { setInput(event.target.value); setError(''); }} /></Field>
+      <div className="ow-payment-actions"><button className="btn secondary" type="button" onClick={() => setInput(String(amounts.balance / 100))}>Fill balance</button><button className="btn primary" type="submit" disabled={saving || entered > amounts.balance && !cashChange}>{cashChange ? 'Record after change' : input.trim() ? 'Record payment' : 'Record full payment'}</button></div>
+      {entered > amounts.balance && <p className="hint" role="status">{cashChange ? 'Give ' + money(entered - amounts.balance) + ' back in change. Only the balance due will be recorded.' : 'The amount exceeds the balance. Correct it before recording.'}</p>}
+    </form>}
     {amounts.balance === 0 && <p className="rf-payment-complete"><Check size={18} />Full payment recorded</p>}
     {settle && drafts.length > 0 && <section className="rf-warning" aria-label="Draft meals to review">
       <strong>{drafts.length === 1 ? '1 draft meal needs review' : `${drafts.length} draft meals need review`}</strong>
@@ -474,8 +504,15 @@ function RoomFoodPayment({ account, settle, record, issue, close, connected, rec
     {settle && <GstReviewField reason={gstReviewReason} onChange={reason => setGstReviewOverride({ reason })} />}
     {settle && !drafts.length && unserved && <label className="check-field"><input type="checkbox" checked={served} onChange={event => setServed(event.target.checked)} />I checked that all listed dishes have been served</label>}
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || adjustmentBlocked || amounts.balance !== 0 || !roomItems(account).length || drafts.length > 0 || unserved && !served} onClick={() => void perform(() => issue(served, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason))}>Issue food bill</button>}</div>
+    </section><div className="dialog-actions ow-checkout-actions"><button className="btn secondary" disabled={saving} onClick={close}>{settle ? 'Back to food bill' : 'Done · keep bill open'}</button>{settle && <button className="btn primary" disabled={saving || recovering || adjustmentBlocked || amounts.balance !== 0 || !roomItems(account).length || drafts.length > 0 || unserved && !served} onClick={() => { setOperation('Issuing food bill…'); void perform(() => issue(served, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason)); }}>Issue food bill <ArrowRight size={16} /></button>}</div>
+    </div>{saving && <p role="status" className="hint">{operation || 'Saving…'}</p>}
   </Dialog>
+  {reverse && reversal !== undefined && <Dialog title="Reverse recorded payment?" close={() => { if (!saving) setReversal(undefined); }}>
+    <p>Return the money if it was collected. The original entry stays in Payments and the balance becomes due again.</p>
+    <Field label="Reason for reversal"><input maxLength={240} value={reverseReason} onChange={event => setReverseReason(event.target.value)} /></Field>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="dialog-actions"><button className="btn secondary" disabled={saving} onClick={() => setReversal(undefined)}>Go back</button><button className="btn primary" disabled={saving || !reverseReason.trim()} onClick={() => void perform(() => reverse(reversal, reverseReason.trim()), () => { setReversal(undefined); setInput(''); })}>{saving ? 'Reversing…' : 'Confirm reversal'}</button></div>
+  </Dialog>}
   {adjust && adjusting && <DiscountEditor discount={account.discount} close={() => setAdjusting(false)} save={async input => {
     try {
       const problem = await adjust(input);
