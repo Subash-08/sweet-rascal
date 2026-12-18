@@ -149,6 +149,11 @@ export async function GET(request: NextRequest, context: Context) {
       if (archived && user.role !== 'Owner') throw new ApiError(403, 'Owner or Manager access is required to view archived customers.');
       const filter = { ...search, archivedAt: archived ? { $ne: null } : null };
       const fields = '_id name middleName surname nameKey phone assigned sync revision archivedAt';
+      if (picker) {
+        const customers = await CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
+          .limit(10).maxTimeMS(5000).lean();
+        return json({ items: customers.map(value => customerDto(value, false, true)), next: null });
+      }
       const pageInput = request.nextUrl.searchParams.get('page');
       if (!picker && pageInput !== null) {
         const requested = Number(pageInput);
@@ -276,7 +281,7 @@ export async function POST(request: NextRequest, context: Context) {
       if (proposed?.roleName.toLocaleLowerCase('en-IN') === 'owner') throw new ApiError(400, 'Use another role name. Owner is reserved for the primary account.');
       if (proposed?.access === 'full' && !user.primaryOwner) throw new ApiError(403, 'Only the primary owner can grant full access.');
       const passwordHash = create ? await hashPassword(create.password) : undefined;
-      await transaction(async session => {
+      const savedUser = await transaction(async session => {
         const fresh = await UserModel.findOne({ _id: user.id, active: true }).session(session).lean();
         const actor = fresh && accountAccess(fresh.role, fresh.access, fresh.roleName);
         if (!actor || actor.access !== 'full' || proposed?.access === 'full' && !actor.primaryOwner) throw new ApiError(403, 'Your account cannot make this access change.');
@@ -286,20 +291,24 @@ export async function POST(request: NextRequest, context: Context) {
           const current = accountAccess(target.role, target.access, target.roleName);
           if (!canManageAccount(actor, current)) throw new ApiError(403, 'This account is managed by the primary owner.');
           const fields = change.profile ?? { active: change.active };
-          if (change.profile ? current.access === change.profile.access && current.roleName === change.profile.roleName : target.active === change.active) return;
+          if (change.profile ? current.access === change.profile.access && current.roleName === change.profile.roleName : target.active === change.active) return target;
           await UserModel.updateOne({ _id: target._id }, { $set: fields }, { session, runValidators: true });
           await SessionModel.deleteMany({ userId: target._id }).session(session);
           await AuditModel.create([{ actor: user.name, action: 'Staff access changed', entityId: target._id,
             detail: change.profile ? `${target.name} · ${current.roleName} (${current.access}) → ${change.profile.roleName} (${change.profile.access})`
               : target.name + (change.active ? ' · enabled' : ' · disabled') }], { session });
+          return { ...target, ...fields };
         } else if (create) {
           const id = randomUUID();
-          await UserModel.create([{ _id: id, name: create.name, email: create.email, passwordHash, role: 'Staff', active: true, ...create.profile }], { session });
+          const [created] = await UserModel.create([{ _id: id, name: create.name, email: create.email, passwordHash, role: 'Staff', active: true, ...create.profile }], { session });
           await AuditModel.create([{ actor: user.name, action: 'Staff account created', entityId: id,
             detail: create.name + ' · ' + (create.profile?.roleName ?? 'Staff') }], { session });
+          return created;
         }
       }, 'staff-access');
-      return json({ ok: true });
+      if (!savedUser) throw new ApiError(400, 'Choose a staff account.');
+      return json({ ok: true, user: { id: savedUser._id, name: savedUser.name, email: savedUser.email, active: savedUser.active,
+        ...accountAccess(savedUser.role, savedUser.access, savedUser.roleName) } });
     }
     if (action === 'customers') {
       const value = customerInput.parse(input);

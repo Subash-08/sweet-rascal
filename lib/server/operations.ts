@@ -60,9 +60,17 @@ const requireBilling = (user: WorkspaceUser) => {
 const conflict = () => new ApiError(409, 'This record changed on another device. Reopen it before saving. Your changes have not been applied.');
 
 /** A short shared write serializes table claims, numbering and refunds across devices. */
+const initializedCounters = new Map<string, Promise<unknown>>();
 export async function transaction<T>(work: (session: ClientSession) => Promise<T>, counter = 'operations') {
   const database = await connectDatabase();
-  await CounterModel.updateOne({ _id: counter }, { $setOnInsert: { value: 0 } }, { upsert: true });
+  // Initialization is shared by concurrent requests. Failed attempts can be retried.
+  let initialized = initializedCounters.get(counter);
+  if (!initialized) {
+    initialized = CounterModel.updateOne({ _id: counter }, { $setOnInsert: { value: 0 } }, { upsert: true }).exec()
+      .catch(error => { initializedCounters.delete(counter); throw error; });
+    initializedCounters.set(counter, initialized);
+  }
+  await initialized;
   let result: T;
   await database.connection.transaction(async session => {
     await CounterModel.updateOne({ _id: counter }, { $inc: { value: 1 } }, { session });

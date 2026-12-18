@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { workspaceRequest, type SignedInUser } from '../lib/workspace-client';
 import { accessOptions, accessPresets, canManageAccount, type AccessPreset } from '../lib/staff-access';
@@ -13,8 +13,14 @@ export function ConnectedTeam({ current }: { current: SignedInUser }) {
   const [editor, setEditor] = useState<{ member?: TeamMember; access: AccessPreset; roleName: string }>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [changing, setChanging] = useState<TeamMember>();
   async function load() { setMembers((await workspaceRequest('users')).users); }
+  async function save(payload: object) {
+    const result = await workspaceRequest('users', { method: 'POST', body: JSON.stringify(payload) });
+    setMembers(current => [...(current ?? []).filter(member => member.id !== result.user.id), result.user]
+      .sort((a, b) => a.name.localeCompare(b.name)));
+  }
   useEffect(() => { load().catch(error => setError(error.message)); }, []);
   return <>
     <Title title="Staff & access" subtitle="Set a role name and choose what each person can access." action={<button className="btn primary" onClick={() => { setError(''); setEditor({ access: 'staff', roleName: 'Staff' }); }}><Plus size={17} /> Add staff</button>} />
@@ -32,24 +38,27 @@ export function ConnectedTeam({ current }: { current: SignedInUser }) {
       <p>{changing.name}{changing.active ? ' will be signed out and lose access.' : ' will be able to sign in again.'}</p>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="dialog-actions"><button className="btn secondary" disabled={busy} onClick={() => setChanging(undefined)}>Go back</button><button className="btn primary" disabled={busy} onClick={async () => {
+        if (saving.current) return;
+        saving.current = true;
         setBusy(true); setError('');
-        try { await workspaceRequest('users', { method: 'POST', body: JSON.stringify({ id: changing.id, active: !changing.active }) }); setChanging(undefined); await load(); }
+        try { await save({ id: changing.id, active: !changing.active }); setChanging(undefined); }
         catch (error) { setError(error instanceof Error ? error.message : 'Could not update access.'); }
-        finally { setBusy(false); }
+        finally { saving.current = false; setBusy(false); }
       }}>{busy ? 'Saving…' : changing.active ? 'Disable access' : 'Enable access'}</button></div>
     </Dialog>}
     {editor && <Dialog title={editor.member ? 'Edit staff access' : 'Add staff account'} description={editor.member?.name} close={() => { if (!busy) { setEditor(undefined); setError(''); } }}>
       <form onSubmit={async event => {
         event.preventDefault();
-        if (busy) return;
+        if (saving.current) return;
+        saving.current = true;
         const form = new FormData(event.currentTarget);
         const profile = { access: editor.access, roleName: editor.roleName };
         const payload = editor.member ? { id: editor.member.id, profile }
           : { name: form.get('name'), email: form.get('email'), password: form.get('password'), profile };
         setBusy(true); setError('');
-        try { await workspaceRequest('users', { method: 'POST', body: JSON.stringify(payload) }); setEditor(undefined); await load(); }
+        try { await save(payload); setEditor(undefined); }
         catch (error) { setError(error instanceof Error ? error.message : 'Could not save access.'); }
-        finally { setBusy(false); }
+        finally { saving.current = false; setBusy(false); }
       }}>
         <div className="form-grid">{!editor.member && <><Field label="Name"><input name="name" autoComplete="name" required maxLength={120} /></Field>
           <Field label="Email"><input name="email" type="email" autoComplete="off" spellCheck={false} required maxLength={254} /></Field>

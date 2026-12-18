@@ -134,8 +134,8 @@ export function RoomGuestFood({ role, manageBilling = role === 'Owner', business
       events: [...account.events, roomEvent(role, 'Dining finished · table released')] } : account) });
     setMessage('Dining finished. The preview table is free; the food bill is unchanged.');
   }
-  const payments = filtered.flatMap(account => account.payments.filter(row => paymentMethod === 'All' || row.method === paymentMethod).map(row => ({ ...row, account })));
-  const events = filtered.flatMap(account => account.events.map(row => ({ ...row, account }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50);
+  const payments = safeView === 'Payments' ? filtered.flatMap(account => account.payments.filter(row => paymentMethod === 'All' || row.method === paymentMethod).map(row => ({ ...row, account }))) : [];
+  const events = safeView === 'Activity' ? filtered.flatMap(account => account.events.map(row => ({ ...row, account }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50) : [];
   function exportSales() {
     const rows = sales.map(account => [account.bill!.id, account.bill!.date, account.room, account.guest, (roomTotals(account).total / 100).toFixed(2)]);
     const quote = (cell: string) => '"' + (/^[=+@\-\t\r]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';

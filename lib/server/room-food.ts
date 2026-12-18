@@ -80,17 +80,27 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
     let menu: Awaited<ReturnType<typeof catalog>> | undefined;
     const loadMenu = async () => menu ??= await catalog(session);
     const signature = JSON.stringify(request);
-    const receipt = await RoomCommandModel.findById(request.requestId).session(session).lean();
+    // Fetch the account and its retry receipt in one database round trip.
+    // The receipt lookup uses its unique _id index and stays in this transaction.
+    const fields = { room: 1, status: 1, occupied: 1, revision: 1, ...(action.type === 'release' ? { payload: 1 } : {}) };
+    const [row] = request.id ? await OrderModel.aggregate<{
+      _id: string; room?: unknown; status?: string; occupied?: boolean; revision?: number; payload?: unknown;
+      command: { signature: string; orderId: string }[];
+    }>([
+      { $match: { _id: request.id } },
+      { $project: fields },
+      { $lookup: { from: RoomCommandModel.collection.name, pipeline: [
+        { $match: { _id: request.requestId } }, { $project: { signature: 1, orderId: 1 } },
+      ], as: 'command' } },
+    ]).session(session) : [];
+    const receipt = row ? row.command[0] : await RoomCommandModel.findById(request.requestId).session(session).lean();
     if (receipt) {
       if (receipt.signature !== signature) fail('This submission ID was already used.');
-      const saved = await OrderModel.findById(receipt.orderId).select('room status occupied revision').session(session).lean();
+      const saved = row?._id === receipt.orderId ? row : await OrderModel.findById(receipt.orderId).select('room status occupied revision').session(session).lean();
       if (!saved?.room || saved.status !== 'Cancelled' && !canRead(saved, user)) fail('This food bill is no longer available.');
       const account = saved.room as RoomFoodAccount;
       return { account: { ...account, bill: visibleBill(account.bill, user.role), revision: saved.revision }, removed: saved.status === 'Cancelled' };
     }
-    // Only an issued bill's table release reuses the saved reporting snapshot.
-    const fields = 'room status occupied revision' + (action.type === 'release' ? ' payload' : '');
-    const row = request.id ? await OrderModel.findById(request.id).select(fields).session(session).lean() : null;
     const saved = row?.room as RoomFoodAccount | undefined;
     if (action.type === 'open' ? Boolean(request.id) : !saved || !row || !canRead(row, user) || row.status === 'Cancelled') fail('This food bill is no longer available.');
     if (row && row.revision !== request.revision) fail('This food bill changed on another device. Refresh it and review before submitting again.');

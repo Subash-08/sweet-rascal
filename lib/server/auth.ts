@@ -47,9 +47,16 @@ export async function currentUser(): Promise<WorkspaceUser | null> {
   const raw = (await cookies()).get(sessionCookie)?.value;
   if (!raw || !/^[a-f0-9]{64}$/.test(raw)) return null;
   await connectDatabase();
-  const session = await SessionModel.findOne({ _id: tokenHash(raw), expiresAt: { $gt: new Date() } }).lean();
-  if (!session) return null;
-  const user = await UserModel.findOne({ _id: session.userId, active: true }).lean();
+  const [session] = await SessionModel.aggregate<{ user: {
+    _id: string; email: string; name: string; role: 'Owner' | 'Staff'; access?: AccountAccess['access']; roleName?: string;
+  }[] }>([
+    { $match: { _id: tokenHash(raw), expiresAt: { $gt: new Date() } } },
+    { $lookup: { from: UserModel.collection.name, localField: 'userId', foreignField: '_id', pipeline: [
+      { $match: { active: true } }, { $project: { _id: 1, email: 1, name: 1, role: 1, access: 1, roleName: 1 } },
+    ], as: 'user' } },
+    { $project: { user: 1 } },
+  ]);
+  const user = session?.user[0];
   return user ? { id: user._id, email: user.email, name: user.name, ...accountAccess(user.role, user.access, user.roleName) } : null;
 }
 export async function requireUser(ownerOnly = false) {

@@ -87,7 +87,7 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
   const [exportError, setExportError] = useState('');
   const filter = new URLSearchParams({ q: trimmed, pageSize: String(pageSize), ...(archived && { archived: '1' }) }).toString();
   const request = 'customers?' + filter + '&page=' + requested;
-  const delay = trimmed && requested === 1 ? 250 : 0;
+  const delay = trimmed && requested === 1 ? 120 : 0;
   const key = JSON.stringify([request, refresh, retry]);
   const loading = result?.key !== key;
   const error = loading ? undefined : result.error;
@@ -95,12 +95,13 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
   const page = loading && data ? Math.min(requested, data.pageCount || 1) : data?.page ?? requested;
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      workspaceRequest(request)
+      workspaceRequest(request, { signal: controller.signal })
         .then((data: CustomerPage) => { if (active) { setLast({ filter, data }); setResult({ key }); } })
         .catch(error => { if (active) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
     }, delay);
-    return () => { active = false; clearTimeout(timer); };
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
   }, [request, filter, delay, key]);
   useEffect(() => () => { openRequest.current += 1; }, []);
   function navigate(nextQuery: string, nextPage: number, replace = false, showArchived = archived, size = pageSize) {

@@ -47,6 +47,8 @@ const customerSchema = new Schema({
 }, options);
 customerSchema.index({ nameKey: 1, _id: 1 });
 customerSchema.index({ phone: 1, _id: 1 });
+customerSchema.index({ archivedAt: 1, nameKey: 1, _id: 1 });
+customerSchema.index({ archivedAt: 1, phone: 1, _id: 1 });
 customerSchema.index({ updatedAt: -1, _id: -1 });
 customerSchema.index({ 'googleLink.scope': 1, 'googleLink.group': 1 });
 customerSchema.index({ 'companions.phone': 1 });

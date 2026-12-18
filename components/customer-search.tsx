@@ -15,23 +15,26 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
+  const text = query.trim();
+  // Connected searches use the server; changes to preview data must not restart them.
+  const previewGuests = connected ? undefined : guests;
   useEffect(() => {
     let activeRequest = true;
+    const controller = new AbortController();
     setItems([]); setError(''); setActive(-1);
-    const text = query.trim();
     if (text.length < 2) { setLoading(false); return; }
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const result = connected ? await workspaceRequest('customers?picker=1&q=' + encodeURIComponent(text)) :
-          { items: guests.filter(guest => contactFullName(guest).toLowerCase().startsWith(text.toLowerCase()) || guest.phone.startsWith(text)).slice(0, 10) };
+        const result = connected ? await workspaceRequest('customers?picker=1&q=' + encodeURIComponent(text), { signal: controller.signal }) :
+          { items: (previewGuests ?? []).filter(guest => contactFullName(guest).toLowerCase().startsWith(text.toLowerCase()) || guest.phone.startsWith(text)).slice(0, 10) };
         if (activeRequest) setItems(result.items);
       } catch (error) {
-        if (activeRequest) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
+        if (activeRequest && !controller.signal.aborted) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
       } finally { if (activeRequest) setLoading(false); }
-    }, 250);
-    return () => { activeRequest = false; clearTimeout(timer); };
-  }, [query, connected, guests]);
+    }, connected ? 120 : 0);
+    return () => { activeRequest = false; clearTimeout(timer); controller.abort(); };
+  }, [text, connected, previewGuests]);
   function choose(guest: Guest) {
     onSelect(guest); setOpen(false); setQuery('');
   }
