@@ -79,7 +79,7 @@ function eventTime(value: string) {
   return Number.isNaN(timestamp.getTime()) ? value : orderTime.format(timestamp);
 }
 
-export function Orders({ data, open, start, bill, historyLimited = false, onLinkCustomer }: { data: Database; open: (order: Visit) => void; start: () => void; bill: (bill: Bill) => void; historyLimited?: boolean; onLinkCustomer?: (order: Visit) => void }) {
+export function Orders({ data, open, start, bill, historyLimited = false, onLinkCustomer, remoteControls, remoteFooter, remoteLoading = false }: { data: Database; open: (order: Visit) => void; start: () => void; bill: (bill: Bill) => void; historyLimited?: boolean; onLinkCustomer?: (order: Visit) => void; remoteControls?: ReactNode; remoteFooter?: ReactNode; remoteLoading?: boolean }) {
   const [status, setStatus] = useState('All orders');
   const billingQueue = (order: Visit) => order.readyForBilling && order.status !== 'Billed' && order.status !== 'Cancelled';
   const billsByOrder = new Map(data.bills.map(item => [item.order.id, item]));
@@ -88,9 +88,9 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   const canLink = (order: Visit, bill?: Bill) => onLinkCustomer && bill && !bill.voided && order.status === 'Billed' &&
     !hasGuest(order) && !hasGuest(bill.order) && !cancelledBills.has(bill.id);
   const linkAction = (order: Visit, bill?: Bill) => canLink(order, bill) && <button type="button" className="text-button" onClick={() => onLinkCustomer?.(order)}>Link customer</button>;
-  const rows = data.orders.filter(order => status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
-  return <><Title title="Orders" subtitle={historyLimited ? 'Active service, drafts and recent completed orders. Use Bills or Activity for older records.' : 'Resume drafts and track dine-in, parcel and billing progress.'} action={<button className="btn primary" onClick={start}><Plus size={17} /> New order</button>} />
-    <DataTable rows={rows} search={order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
+  const rows = [...data.orders].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || a.id.localeCompare(b.id)).filter(order => remoteControls || status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
+  return <><Title title="Orders" subtitle={historyLimited ? 'Search orders and follow service and billing progress.' : 'Resume drafts and track dine-in, parcel and billing progress.'} action={<button className="btn primary" onClick={start}><Plus size={17} /> New order</button>} />
+    <DataTable rows={remoteControls ? data.orders : rows} pageSize={remoteControls ? 50 : 20} disableSorting={Boolean(remoteControls)} empty={remoteLoading ? 'Loading orders…' : 'No orders match these filters.'} search={remoteControls ? undefined : order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
       openRow={order => { const linked = billsByOrder.get(order.id); return linked ? () => bill(linked) : order.status !== 'Cancelled' && order.status !== 'Billed' ? () => open(order) : undefined; }}
       mobileCard={order => {
         const linked = billsByOrder.get(order.id);
@@ -105,7 +105,7 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
           secondaryAction={linkAction(order, linked)}
           onOpen={linked ? () => bill(linked) : order.status !== 'Cancelled' && order.status !== 'Billed' ? () => open(order) : undefined} />;
       }}
-      filters={<select aria-label="Order status" value={status} onChange={e => setStatus(e.target.value)}>{['All orders', 'Draft', 'Open', 'Upcoming', 'Waiting for bill', 'Billed', 'Cancelled'].map(name => <option key={name}>{name}</option>)}</select>}
+      filters={remoteControls ?? <select aria-label="Order status" value={status} onChange={e => setStatus(e.target.value)}>{['All orders', 'Draft', 'Open', 'Upcoming', 'Waiting for bill', 'Billed', 'Cancelled'].map(name => <option key={name}>{name}</option>)}</select>}
       columns={[
         { label: 'Order', render: order => {
           const linked = billsByOrder.get(order.id);
@@ -140,6 +140,7 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
         } },
         { label: 'Items', numeric: true, render: order => order.items.reduce((sum, line) => sum + line.quantity, 0) },
       ]} />
+    {remoteFooter}
   </>;
 }
 

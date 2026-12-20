@@ -65,8 +65,9 @@ export function clickItem(event: MouseEvent<HTMLElement>, open: (() => void) | u
   open();
 }
 
-export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard, rowState, openRow }: {
+export function DataTable<T extends { id: string }>({ columns, rows, search, placeholder = 'Search records…', filters, empty = 'No records found', pageSize = 8, mobileCard, rowState, openRow, disableSorting = false }: {
   columns: Column<T>[]; rows: T[]; search?: (row: T) => string; placeholder?: string; filters?: ReactNode; empty?: string; pageSize?: number;
+  disableSorting?: boolean;
   mobileCard?: (row: T) => ReactNode;
   rowState?: (row: T) => 'pending' | 'complete' | 'closed';
   openRow?: (row: T) => (() => void) | undefined;
@@ -75,7 +76,7 @@ export function DataTable<T extends { id: string }>({ columns, rows, search, pla
   const [sort, setSort] = useState<{ index: number; direction: number }>();
   const [page, setPage] = useState(0);
   let results = rows.filter(row => !search || search(row).toLowerCase().includes(query.trim().toLowerCase()));
-  const sortColumn = sort && columns[sort.index]?.sort;
+  const sortColumn = !disableSorting && sort && columns[sort.index]?.sort;
   if (sort && sortColumn) {
     results = results.slice().sort((a, b) => {
       const left = sortColumn(a), right = sortColumn(b);
@@ -87,7 +88,7 @@ export function DataTable<T extends { id: string }>({ columns, rows, search, pla
   const visibleRows = results.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   return <div className={'panel data-panel' + (mobileCard ? ' ticket-list' : '')}>
     {(search || filters) && <div className="table-tools">{search && <SearchInput value={query} onChange={value => { setQuery(value); setPage(0); }} placeholder={placeholder} />}{filters}
-      {columns.some(column => column.sort) && <select className="mobile-sort" aria-label="Sort records" value={sort ? sort.index + ':' + sort.direction : ''} onChange={event => {
+      {!disableSorting && columns.some(column => column.sort) && <select className="mobile-sort" aria-label="Sort records" value={sort ? sort.index + ':' + sort.direction : ''} onChange={event => {
         const [index, direction] = event.target.value.split(':').map(Number);
         setSort(event.target.value ? { index, direction } : undefined); setPage(0);
       }}><option value="">Sort records</option>{columns.flatMap((column, index) => column.sort ? [<option key={index + 'a'} value={index + ':1'}>{column.label} ↑</option>, <option key={index + 'd'} value={index + ':-1'}>{column.label} ↓</option>] : [])}</select>}
@@ -95,7 +96,7 @@ export function DataTable<T extends { id: string }>({ columns, rows, search, pla
     {results.length === 0 ? <Empty title={empty} detail={query ? 'Try a different search.' : undefined} /> : <>
       <div className="table-wrap"><table className="data-table"><thead><tr>{columns.map((column, index) => <th key={column.label} scope="col" className={column.numeric ? 'numeric' : ''}
         aria-sort={sort?.index === index ? (sort.direction === 1 ? 'ascending' : 'descending') : undefined}>
-        {column.sort ? <button className="sort-button" onClick={() => { setSort({ index, direction: sort?.index === index ? -sort.direction : 1 }); setPage(0); }}>{column.label}<ArrowDownUp size={12} /></button> : column.label}</th>)}</tr></thead>
+        {column.sort && !disableSorting ? <button className="sort-button" onClick={() => { setSort({ index, direction: sort?.index === index ? -sort.direction : 1 }); setPage(0); }}>{column.label}<ArrowDownUp size={12} /></button> : column.label}</th>)}</tr></thead>
         <tbody>{visibleRows.map(row => {
           const open = openRow?.(row);
           return <tr key={row.id} data-ticket-state={rowState?.(row)} data-openable={open ? '' : undefined} onClick={open && (event => clickItem(event, open))}>{columns.map(column => <td key={column.label} data-label={column.label} className={column.numeric ? 'numeric' : ''}>{column.render(row)}</td>)}</tr>;

@@ -11,6 +11,7 @@ import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations,
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
 import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
+import { orderList } from '../../../../lib/server/order-list';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
 import { cookieName as googleAccessCookie, stateCookie as googleFlowCookie } from '../../../../lib/google-contacts-server';
 import { accessPresets, accountAccess, canManageAccount } from '../../../../lib/staff-access';
@@ -110,6 +111,7 @@ export async function GET(request: NextRequest, context: Context) {
       return json({ preferences: Object.fromEntries(returningVisitFields.filter(field => visit?.[field]).map(field => [field, visit?.[field]])) });
     }
     if (action === 'room-food') return json(await readRoomFood(user, id));
+    if (action === 'order-list') return json(await orderList(request.nextUrl.searchParams, user));
     if (action === 'history') return json(await historyPage(request.nextUrl.searchParams, user));
     if (action === 'customer-bills' && id) return json({ items: await recentCustomerBills(id, user) });
     if (action === 'export') return await exportHistory(request.nextUrl.searchParams, user, request.signal);

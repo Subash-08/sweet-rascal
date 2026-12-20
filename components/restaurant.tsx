@@ -1,5 +1,7 @@
 'use client';
 
+import { ConnectedOrders } from './connected-orders';
+
 import { useEffect, useRef, useState, useTransition, type ReactNode, type SetStateAction, type MouseEvent } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
@@ -805,7 +807,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       }} />; break;
     case 'Overview': body = connected ? <ConnectedOverview data={data} role={role} refresh={readVersion} onBill={viewBillId} openOrder={openOrder} newOrder={() => startOrder()} go={go} /> : <Dashboard data={data} role={role} open={openOrder} newOrder={() => startOrder()} viewBill={viewBill} go={go} />; break;
     case 'Dining tables': body = <Dining data={data} role={role} canAddTable={!billingAccess} allOrders={database.orders} update={updateCatalog} open={openOrder} start={startOrder} notify={setMessage} depart={setDeparture} />; break;
-    case 'Orders': body = <Orders data={data} historyLimited={Boolean(connected)} open={openOrder} start={() => startOrder()} bill={viewBill} onLinkCustomer={connected && manageBilling ? order => setCustomerLink({ order }) : undefined} />; break;
+    case 'Orders': body = connected ? <ConnectedOrders data={data} refresh={readVersion} open={openOrder} start={() => startOrder()} bill={viewBill} onLinkCustomer={manageBilling ? order => setCustomerLink({ order }) : undefined} /> : <Orders data={data} historyLimited={Boolean(connected)} open={openOrder} start={() => startOrder()} bill={viewBill} onLinkCustomer={connected && manageBilling ? order => setCustomerLink({ order }) : undefined} />; break;
     case 'Billing desk': body = <BillingDesk data={data} viewHistory={connected ? () => go('Bills') : undefined} open={visit => openOrder(visit, true)} view={viewBill} closeVisit={safely(closeVisit)} startOrder={() => startOrder()} />; break;
     case 'Activity': body = connected ? <ConnectedHistory resource="activity" role={role} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <Activity data={data} />; break;
     case 'Bills': body = connected ? <ConnectedHistory resource="bills" role={role} billingAccess={billingAccess} refresh={readVersion} onBill={viewBillId} onOrder={id => void openHistoryOrder(id)} /> : <><Title title="Bills" subtitle={'Find and reprint issued restaurant bills.'} /><BillList bills={data.bills} refunds={data.refunds} view={viewBill} /></>; break;

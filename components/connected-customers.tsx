@@ -99,9 +99,9 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
     const timer = setTimeout(() => {
       workspaceRequest(request, { signal: controller.signal })
         .then((data: CustomerPage) => { if (active) { setLast({ filter, data }); setResult({ key }); } })
-        .catch(error => { if (active) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
+        .catch(error => { if (active && !controller.signal.aborted) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
     }, delay);
-    return () => { active = false; clearTimeout(timer); controller.abort(); };
+    return () => { active = false; clearTimeout(timer); controller.abort('Customer search superseded'); };
   }, [request, filter, delay, key]);
   useEffect(() => () => { openRequest.current += 1; }, []);
   function navigate(nextQuery: string, nextPage: number, replace = false, showArchived = archived, size = pageSize) {

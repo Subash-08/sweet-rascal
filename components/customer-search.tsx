@@ -33,7 +33,7 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
         if (activeRequest && !controller.signal.aborted) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
       } finally { if (activeRequest) setLoading(false); }
     }, connected ? 120 : 0);
-    return () => { activeRequest = false; clearTimeout(timer); controller.abort(); };
+    return () => { activeRequest = false; clearTimeout(timer); controller.abort('Customer search superseded'); };
   }, [text, connected, previewGuests]);
   function choose(guest: Guest) {
     onSelect(guest); setOpen(false); setQuery('');

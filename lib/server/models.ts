@@ -91,6 +91,8 @@ orderSchema.index({ status: 1, 'room.bill.date': -1, updatedAt: -1 }, { partialF
 const roomCommandSchema = new Schema({ _id: String, signature: String, orderId: String, expiresAt: Date }, options);
 roomCommandSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 orderSchema.index({ status: 1, updatedAt: -1 });
+orderSchema.index({ 'payload.date': 1, 'payload.time': 1, _id: 1 });
+orderSchema.index({ status: 1, 'payload.date': 1, 'payload.time': 1, _id: 1 });
 orderSchema.index({ 'payload.guestId': 1, status: 1 });
 orderSchema.index({ 'payload.events.at': -1 });
 orderSchema.index({ 'payload.payments.date': -1 });
