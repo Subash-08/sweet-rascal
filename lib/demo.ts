@@ -1,13 +1,16 @@
+import { bookingTotals } from '../modules/room-booking/booking-calculations';
+import type { Booking } from '../modules/room-booking/booking-types';
+
 export const roles = ['Owner', 'Staff'] as const;
 export const customerPageSizes: readonly number[] = [15, 20, 30, 50];
 export const defaultCustomerPageSize = 20;
 export const returningVisitFields = ['hometown', 'pet', 'breed'] as const;
 export type Role = typeof roles[number];
-export const pages = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Payments', 'Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings', 'My profile'] as const;
+export const pages = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Room booking', 'Bills', 'Payments', 'Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings', 'My profile'] as const;
 export type Page = typeof pages[number];
 export const rolePages: Record<Role, readonly Page[]> = {
   Owner: pages,
-  Staff: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Customers', 'Menu', 'Settings', 'My profile'],
+  Staff: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Room booking', 'Bills', 'Customers', 'Menu', 'Settings', 'My profile'],
 };
 export const roleNames: Record<Role, string> = { Owner: 'Vishoo Kaliapa', Staff: 'Meera Rao' };
 export const methods = ['Cash', 'UPI'] as const;
@@ -55,13 +58,13 @@ export type Visit = {
   taxRate?: number;
   roundToRupee?: boolean;
   tip?: number;
-  kind?: 'Dine-in' | 'Parcel' | 'Room guest food'; roomTables?: string[]; roomLabel?: string; guestPhone?: string; hometown?: string; stay?: string; nativity?: string;
+  kind?: 'Dine-in' | 'Parcel' | 'Room guest food' | 'Room booking'; roomBooking?: Booking; roomTables?: string[]; roomLabel?: string; guestPhone?: string; hometown?: string; stay?: string; nativity?: string;
   extraCovers?: number; guestType?: string; relationship?: string; rating?: string; blacklist?: boolean; pickupTime?: string;
   payments?: Payment[]; paymentReversals?: PaymentReversal[]; servedAt?: string; guestLeftAt?: string; takenAt?: string; updatedAt?: string;
   discount?: Discount; events?: OrderEvent[]; readyForBilling?: boolean; staffId?: string; guestDetails?: 'Pending' | 'Collected' | 'Skipped';
    id: string; source: 'Walk-in' | 'Phone pre-order' | 'Online'; guestId: string; guest: string; table: string; covers: number; session: string; date: string; time: string; host: string; referral: string; pet: string; breed: string; seatedAt: string; notes: string; assigned: Role; items: Line[]; advance?: Payment; status: 'Draft' | 'Open' | 'Upcoming' | 'Billed' | 'Cancelled' };
 export type RoomFoodGroup = { id: string; date: string; session: string; time: string; items: Line[] };
-export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string; gstReview?: GstReview | null; correctionVersion?: number; returnedAtCorrection?: number; returnedSalesAtCorrection?: number; returnedTaxAtCorrection?: number; roomFood?: { room: string; from: string; to: string; groups: RoomFoodGroup[] } };
+export type Bill = { id: string; date: string; time: string; order: Visit; payments: Payment[]; voided?: boolean; business: Business; taxRate: number; tableName?: string; gstReview?: GstReview | null; correctionVersion?: number; returnedAtCorrection?: number; returnedSalesAtCorrection?: number; returnedTaxAtCorrection?: number; roomBooking?: Booking; roomFood?: { room: string; from: string; to: string; groups: RoomFoodGroup[] } };
 export type Refund = { id: string; billId: string; amount: number; salesAmount: number; taxAmount: number; tipAmount: number; method: Method; reason: string; cancelled: boolean; at: string; actor: string };
 export type Business = { name: string; address: string; phone: string; gstin: string; footer: string; taxRate: number; contactSync: boolean; staffDiscountLimit?: number; revision?: number };
 export type Discount = { kind: 'percent' | 'amount'; value: number; reason: string; subtotal: number; approver?: string; pending: boolean };
@@ -69,7 +72,7 @@ export const defaultStaffDiscountLimit = 10;
 export type Staff = { id: string; name: string; role: Role; active: boolean };
 export type Database = { guests: Guest[]; dishes: Dish[]; categories: string[]; dishTypes?: string[]; tables: Table[]; orders: Visit[]; bills: Bill[]; business: Business; staff: Staff[]; refunds?: Refund[] };
 export const refundTotal = (refunds: Refund[], billId: string) => refunds.filter(refund => refund.billId === billId).reduce((sum, refund) => sum + refund.amount, 0);
-export const occupiesTable = (visit: Visit) => Boolean(visit.table) && visit.kind !== 'Parcel' && !visit.guestLeftAt &&
+export const occupiesTable = (visit: Visit) => Boolean(visit.table) && visit.kind !== 'Parcel' && visit.kind !== 'Room booking' && !visit.guestLeftAt &&
   (visit.status === 'Draft' || visit.status === 'Open' || visit.status === 'Billed' && Boolean(visit.takenAt));
 export const rupees = (paise: number, decimals = false) => new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', minimumFractionDigits: decimals || paise % 100 !== 0 ? 2 : 0, maximumFractionDigits: 2,
@@ -89,8 +92,13 @@ export function totals(items: Line[], taxRate: number, discount?: Discount, roun
   const total = roundToRupee ? Math.round(beforeRounding / 100) * 100 : beforeRounding;
   return { subtotal, saving, net, tax, roundOff: total - beforeRounding, total };
 }
-export const visitTotals = (order: Visit, taxRate: number) =>
-  totals(order.items, order.taxRate ?? taxRate, order.discount, order.roundToRupee);
+export function visitTotals(order: Visit, taxRate: number) {
+  if (order.kind === 'Room booking' && order.roomBooking) {
+    const booking = bookingTotals(order.roomBooking.invoice?.booking ?? order.roomBooking);
+    return { subtotal: booking.base, saving: 0, net: booking.base, tax: booking.cgst, roundOff: 0, total: booking.total };
+  }
+  return totals(order.items, order.taxRate ?? taxRate, order.discount, order.roundToRupee);
+}
 
 export function payable(order: Visit, taxRate: number) {
   return visitTotals(order, taxRate).total + (order.tip ?? 0);

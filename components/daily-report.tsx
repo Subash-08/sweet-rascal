@@ -140,7 +140,7 @@ function DailyResults({ day, ...links }: Links & { day: string }) {
       <p><strong>GST included</strong><span>{money(bills.summary.gst)}</span></p>
       <p><strong>Refunds returned</strong><span>{money(refunds.summary.amount)}</span></p>
       <p><strong>Net sales after refunds</strong><span>{money(bills.summary.sales - refunds.summary.salesAmount)}</span></p>
-      {services.map(service => <p key={service.kind}><strong>{service.kind}</strong><span>{service.bills} {service.bills === 1 ? 'bill' : 'bills'}{service.kind === 'Parcel' ? '' : ` · ${service.guests} ${service.guests === 1 ? 'guest' : 'guests'}`}</span></p>)}
+      {services.map(service => <p key={service.kind}><strong>{service.kind}</strong><span>{service.bills} {service.bills === 1 ? 'bill' : 'bills'}{['Parcel', 'Room booking'].includes(service.kind) ? '' : ` · ${service.guests} ${service.guests === 1 ? 'guest' : 'guests'}`}</span></p>)}
     </section>
   </>;
 }

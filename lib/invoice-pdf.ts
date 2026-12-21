@@ -5,6 +5,8 @@ type InvoiceOutput = 'download' | 'print-both' | 'print-front' | { backCopies: n
 
 /** Lay out the invoice or guest letter at paper width before rendering the A4 pages. */
 export async function downloadInvoicePdf(source: HTMLElement, billId: string, output: InvoiceOutput = 'download') {
+  const roomBooking = source.dataset.invoiceKind === 'room-booking';
+  const closingSelector = roomBooking ? '[data-invoice-closing]' : '.sr-invoice-closing';
   const backCopies = typeof output === 'object' ? output.backCopies : 0;
   if (typeof output === 'object' && (!Number.isInteger(backCopies) || backCopies < 1 || backCopies > 100)) {
     throw new Error('Enter a whole number from 1 to 100.');
@@ -43,6 +45,11 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       .pdf-page .sr-invoice-choices { padding: 4px 6px; gap: 4px 9px; }
       .pdf-page .sr-invoice-reverse { margin: 0; border: 0; }
       .pdf-page .sr-invoice-print-ref { display: none; }
+      .pdf-page[data-invoice-kind="room-booking"] { display: block; width: 710px; height: 980px; min-height: 0; margin: 0 0 20px; padding: 0; border: 0; border-radius: 0; box-shadow: none; font-size: 9pt; line-height: 1.25; overflow: visible; }
+      .pdf-page[data-invoice-kind="room-booking"] header h2 { font-size: 21pt; }
+      .pdf-page[data-invoice-kind="room-booking"] table { min-height: 0; }
+      .pdf-page[data-invoice-kind="room-booking"] :is(th, td) { padding: 4px 6px; }
+      .pdf-page[data-invoice-kind="room-booking"] [data-invoice-writing-space] td { padding: 0; }
       .pdf-continuation { display: flex; justify-content: space-between; gap: 12px; padding: 0 0 10px; color: var(--sr-red); font-weight: 700; }
     `;
     doc.head.append(paperStyle);
@@ -51,7 +58,8 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
     doc.body.append(measuring);
     await doc.fonts.ready;
     const fontEmbedCSS = await getFontEmbedCSS(measuring);
-    const closingHeight = measuring.querySelector('.sr-invoice-closing')?.getBoundingClientRect().height ?? 0;
+    const closingHeight = measuring.querySelector(closingSelector)?.getBoundingClientRect().height ?? 0;
+    const tableFooterHeight = roomBooking ? measuring.querySelector('tfoot')?.getBoundingClientRect().height ?? 0 : 0;
     measuring.remove();
 
     const pages: HTMLElement[] = [];
@@ -64,7 +72,7 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       if (pages.length && continuation) {
         const heading = doc!.createElement('div');
         heading.className = 'pdf-continuation';
-        const brand = source.querySelector('.sr-invoice-mark')?.getAttribute('aria-label') ?? 'Sweet Rascal';
+        const brand = source.querySelector('.sr-invoice-mark')?.getAttribute('aria-label') ?? source.querySelector('header h2')?.textContent?.trim() ?? 'Sweet Rascal';
         const label = doc!.createElement('span');
         label.textContent = brand;
         const reference = doc!.createElement('span');
@@ -73,8 +81,8 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
         page.append(heading);
         const context = doc!.createElement('p');
         context.className = 'pdf-continuation-context';
-        const values = Array.from(source.querySelectorAll('.sr-invoice-field')).filter(field =>
-          ['Guest name', source.querySelector('.sr-invoice-room-note') ? 'Room' : 'Name of table'].includes(field.querySelector('dt')?.textContent ?? ''));
+        const values = Array.from(source.querySelectorAll(roomBooking ? '[data-invoice-meta] dl > div' : '.sr-invoice-field')).filter(field =>
+          ['guest name', roomBooking || source.querySelector('.sr-invoice-room-note') ? 'room' : 'name of table'].includes(field.querySelector('dt')?.textContent?.toLowerCase() ?? ''));
         context.textContent = values.map(field => `${field.querySelector('dt')?.textContent}: ${field.querySelector('dd')?.textContent}`).join(' · ');
         page.append(context);
       }
@@ -105,12 +113,12 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       const original = section as HTMLTableElement;
       function newTable() {
         table = original.cloneNode(false) as HTMLTableElement;
-        for (const part of Array.from(original.children)) if (part.tagName !== 'TBODY') table.append(part.cloneNode(true));
+        for (const part of Array.from(original.children)) if (part.tagName !== 'TBODY' && !(roomBooking && part.tagName === 'TFOOT')) table.append(part.cloneNode(true));
         table.append(doc!.createElement('tbody'));
         page.append(table);
       }
       newTable();
-      const rows = Array.from(original.tBodies[0].rows);
+      const rows = Array.from(original.tBodies[0].rows).filter(row => !roomBooking || !row.hasAttribute('data-invoice-writing-space'));
       let mealHeading: HTMLTableRowElement | undefined;
       for (let index = 0; index < rows.length; index++) {
         if (rows[index].classList.contains('sr-invoice-meal-heading')) mealHeading = rows[index];
@@ -121,7 +129,7 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
         const clones = batch.map(row => row.cloneNode(true));
         table!.tBodies[0].append(...clones);
         // Keep the last dish (and any meal subtotal) with the settlement when they fit together.
-        if (!fits(index === rows.length - 1 ? closingHeight : 0)) {
+        if (!fits(index === rows.length - 1 ? closingHeight + tableFooterHeight : 0)) {
           clones.forEach(clone => clone.parentNode?.removeChild(clone));
           if (!table!.tBodies[0].rows.length) table!.remove();
           newPage();
@@ -132,27 +140,42 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
             table!.tBodies[0].append(continued);
           }
           table!.tBodies[0].append(...clones);
-          if (!fits()) throw new Error('A dish note is too long to fit on A4. Shorten that note and try again.');
+          if (!fits()) throw new Error('An item description is too long to fit on A4. Shorten it and try again.');
         }
         if (batch.some(row => row.classList.contains('sr-invoice-meal-subtotal'))) mealHeading = undefined;
+      }
+      if (roomBooking && original.tFoot) {
+        if (!fits(tableFooterHeight + closingHeight)) {
+          newPage();
+          newTable();
+        }
+        table!.append(original.tFoot.cloneNode(true));
       }
     }
     // Add ruled boxes only after pagination, using space already reserved above the closing block.
     const lastPage = pages.at(-1);
-    const closing = lastPage?.querySelector<HTMLElement>('.sr-invoice-closing');
+    const closing = lastPage?.querySelector<HTMLElement>(closingSelector);
     if (lastPage && closing) {
       const bottomSpace = height - (closing.getBoundingClientRect().bottom - lastPage.getBoundingClientRect().top);
-      const lastTable = lastPage.querySelector<HTMLTableElement>('.sr-invoice-items');
+      const lastTable = lastPage.querySelector<HTMLTableElement>(roomBooking ? 'table' : '.sr-invoice-items');
       if (lastTable && bottomSpace >= 24) {
-        const blankRowCount = Math.floor(bottomSpace / 24);
-        const rowHeight = bottomSpace / blankRowCount;
-        const blanks = lastTable.createTBody();
-        blanks.className = 'sr-invoice-blank-rows';
-        blanks.setAttribute('aria-hidden', 'true');
-        for (let index = 0; index < blankRowCount; index++) {
-          const row = blanks.insertRow();
-          row.style.height = Math.floor((index + 1) * rowHeight) - Math.floor(index * rowHeight) + 'px';
-          for (let column = 0; column < 5; column++) row.insertCell();
+        if (roomBooking) {
+          const blank = source.querySelector<HTMLTableRowElement>('[data-invoice-writing-space]')?.cloneNode(true) as HTMLTableRowElement | undefined;
+          if (blank) {
+            blank.style.height = Math.floor(bottomSpace - 1) + 'px';
+            lastTable.tBodies[0].append(blank);
+          }
+        } else {
+          const blankRowCount = Math.floor(bottomSpace / 24);
+          const rowHeight = bottomSpace / blankRowCount;
+          const blanks = lastTable.createTBody();
+          blanks.className = 'sr-invoice-blank-rows';
+          blanks.setAttribute('aria-hidden', 'true');
+          for (let index = 0; index < blankRowCount; index++) {
+            const row = blanks.insertRow();
+            row.style.height = Math.floor((index + 1) * rowHeight) - Math.floor(index * rowHeight) + 'px';
+            for (let column = 0; column < 5; column++) row.insertCell();
+          }
         }
       }
       if (!lastTable) {

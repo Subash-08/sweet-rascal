@@ -137,7 +137,7 @@ export function GstReport({ onBill, refresh }: { onBill: (id: string) => void; r
         </div>
         <Field label="Invoice series"><input name="series" maxLength={12} pattern="[A-Za-z0-9]*" placeholder="All series · e.g. SR2627" defaultValue={values.series} /></Field>
         <Field label="Combined GST rate (%)"><input name="rate" type="number" min="0.01" max="100" step="0.01" placeholder="All GST rates" defaultValue={values.rate} /></Field>
-        <Field label="Service"><select name="service" defaultValue={values.service}><option value="all">All services</option>{options(['Dine-in', 'Room guest food', 'Parcel'])}</select></Field>
+        <Field label="Service"><select name="service" defaultValue={values.service}><option value="all">All services</option>{options(['Dine-in', 'Room guest food', 'Room booking', 'Parcel'])}</select></Field>
         <Field label="Payment method"><select name="method" defaultValue={values.method}><option value="all">All methods</option>{options([...methods])}</select></Field>
         <Field label="Invoice status"><select name="status" defaultValue={values.status}><option value="all">All status</option>{options(['Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'])}</select></Field>
       </>}</ReportFilterDrawer>}

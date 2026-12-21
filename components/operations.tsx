@@ -12,7 +12,7 @@ import { displayPhone, parseContactPhone } from '../lib/phone';
 export type Update = (value: SetStateAction<Database>) => void | Promise<void>;
 const recordId = (prefix: string) => prefix + '-' + crypto.randomUUID();
 
-const reservesTable = (order: Visit) => order.kind !== 'Parcel' && !order.guestLeftAt && order.status === 'Upcoming';
+const reservesTable = (order: Visit) => order.kind !== 'Parcel' && order.kind !== 'Room booking' && !order.guestLeftAt && order.status === 'Upcoming';
 
 export function Dining({ data, allOrders, role, canAddTable = true, update, open, start, startParcel, notify, depart }: { data: Database; allOrders: Visit[]; role: Role; canAddTable?: boolean; update: Update; open: (order: Visit) => void; start: (table: string) => void; startParcel?: () => void; notify: (message: string) => void; depart: (order: Visit) => void }) {
   const [area, setArea] = useState('All areas');
@@ -21,7 +21,7 @@ export function Dining({ data, allOrders, role, canAddTable = true, update, open
   const diningAreas = [...new Set(data.tables.map(table => table.area))];
   const areas = ['All areas', ...diningAreas];
   const tableStates = data.tables.map(table => {
-    const occupied = allOrders.find(order => order.roomTables?.includes(table.id) || order.table === table.id && occupiesTable(order));
+    const occupied = allOrders.find(order => order.kind !== 'Room booking' && (order.roomTables?.includes(table.id) || order.table === table.id && occupiesTable(order)));
     const booked = allOrders.find(order => order.table === table.id && reservesTable(order));
     return { table, order: occupied ?? booked, status: occupied ? 'Occupied' : booked ? 'Reserved' : 'Available' };
   });
@@ -88,9 +88,9 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   const canLink = (order: Visit, bill?: Bill) => onLinkCustomer && bill && !bill.voided && order.status === 'Billed' &&
     !hasGuest(order) && !hasGuest(bill.order) && !cancelledBills.has(bill.id);
   const linkAction = (order: Visit, bill?: Bill) => canLink(order, bill) && <button type="button" className="text-button" onClick={() => onLinkCustomer?.(order)}>Link customer</button>;
-  const rows = [...data.orders].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || a.id.localeCompare(b.id)).filter(order => remoteControls || status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
+  const rows = data.orders.filter(order => order.kind !== 'Room booking').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || a.id.localeCompare(b.id)).filter(order => remoteControls || status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
   return <><Title title="Orders" subtitle={historyLimited ? 'Search orders and follow service and billing progress.' : 'Resume drafts and track dine-in, parcel and billing progress.'} action={<button className="btn primary" onClick={start}><Plus size={17} /> New order</button>} />
-    <DataTable rows={remoteControls ? data.orders : rows} pageSize={remoteControls ? 50 : 20} disableSorting={Boolean(remoteControls)} empty={remoteLoading ? 'Loading orders…' : 'No orders match these filters.'} search={remoteControls ? undefined : order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
+    <DataTable rows={remoteControls ? data.orders.filter(order => order.kind !== 'Room booking') : rows} pageSize={remoteControls ? 50 : 20} disableSorting={Boolean(remoteControls)} empty={remoteLoading ? 'Loading orders…' : 'No orders match these filters.'} search={remoteControls ? undefined : order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
       openRow={order => { const linked = billsByOrder.get(order.id); return linked ? () => bill(linked) : order.status !== 'Cancelled' && order.status !== 'Billed' ? () => open(order) : undefined; }}
       mobileCard={order => {
         const linked = billsByOrder.get(order.id);
@@ -421,6 +421,7 @@ export function Menu({ data, role, update, notify }: { data: Database; role: Rol
 
 export function Payments({ data, view }: { data: Database; view: (bill: Bill) => void }) {
   const [method, setMethod] = useState('All methods');
+  const [service, setService] = useState('All services');
   const linked = new Map(data.bills.map(bill => [bill.order.id, bill]));
   const payments = [
     ...data.bills.filter(bill => !bill.voided).flatMap(bill => bill.payments.map((payment, index) => ({ ...payment, id: bill.id + '-' + index, order: bill.order, bill, kind: 'Checkout' }))),
@@ -433,15 +434,16 @@ export function Payments({ data, view }: { data: Database; view: (bill: Bill) =>
       ];
     }),
   ].sort((a, b) => b.date.localeCompare(a.date));
-  return <><Title title="Payments" subtitle="Review recorded advances and checkout payments." /><DataTable rows={payments.filter(payment => method === 'All methods' || method === payment.method)} search={payment => payment.order.id + ' ' + payment.bill?.id + ' ' + guestLabel(payment.order)}
-    placeholder="Search bill, order or guest…" filters={<select aria-label="Payment method" value={method} onChange={e => setMethod(e.target.value)}>{['All methods', ...methods].map(name => <option key={name}>{name}</option>)}</select>}
+  return <><Title title="Payments" subtitle="Review recorded advances and checkout payments." /><DataTable rows={payments.filter(payment => (method === 'All methods' || method === payment.method) && (service === 'All services' || service === (payment.order.kind ?? 'Dine-in')))} search={payment => payment.order.id + ' ' + payment.bill?.id + ' ' + guestLabel(payment.order)}
+    placeholder="Search bill, order or guest…" filters={<><select aria-label="Service" value={service} onChange={e => setService(e.target.value)}>{['All services', 'Dine-in', 'Room guest food', 'Room booking', 'Parcel'].map(name => <option key={name}>{name}</option>)}</select><select aria-label="Payment method" value={method} onChange={e => setMethod(e.target.value)}>{['All methods', ...methods].map(name => <option key={name}>{name}</option>)}</select></>}
     mobileCard={payment => <TicketCard reference={payment.bill?.id ?? payment.order.id} guest={guestLabel(payment.order)}
-      context={shortDate(payment.date) + ' · ' + payment.kind} status={<Badge>{payment.method}</Badge>}
+      context={shortDate(payment.date) + ' · ' + (payment.order.kind ?? 'Dine-in') + ' · ' + payment.kind} status={<Badge>{payment.method}</Badge>}
       amount={<b>{rupees(payment.amount, true)}</b>} action="View bill" onOpen={payment.bill ? () => view(payment.bill!) : undefined} />}
     columns={[
       { label: 'Reference', render: payment => payment.bill ? <button className="text-button" onClick={() => view(payment.bill!)}>{payment.bill.id}</button> : payment.order.id },
       { label: 'Guest', render: payment => guestLabel(payment.order) },
       { label: 'Date', render: payment => shortDate(payment.date), sort: payment => payment.date },
+      { label: 'Service', render: payment => payment.order.kind ?? 'Dine-in' },
       { label: 'Payment', render: payment => payment.kind },
       { label: 'Method', render: payment => <Badge>{payment.method}</Badge> },
       { label: 'Amount', numeric: true, render: payment => <b>{rupees(payment.amount, true)}</b>, sort: payment => payment.amount },

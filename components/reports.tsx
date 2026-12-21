@@ -83,12 +83,12 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
         return [bill.id, bill.date, guestLabel(bill.order), bill.order.kind || 'Dine-in', value.total / 100, value.tax * 2 / 100]; }),
     ]);
     else if (tab === 'Refunds') csvDownload('Sweet-Rascal-Refunds-' + from + '-' + to + '.csv', [
-      ['Reference', 'Bill', 'Time', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
-      ...refunds.map(refund => [refund.id, refund.billId, refund.at, refund.amount / 100, refund.salesAmount / 100, refund.taxAmount / 100, refund.method, refund.reason, refund.actor, refund.cancelled ? 'Yes' : 'No']),
+      ['Reference', 'Bill', 'Service', 'Time', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
+      ...refunds.map(refund => [refund.id, refund.billId, data.bills.find(bill => bill.id === refund.billId)?.order.kind ?? 'Dine-in', refund.at, refund.amount / 100, refund.salesAmount / 100, refund.taxAmount / 100, refund.method, refund.reason, refund.actor, refund.cancelled ? 'Yes' : 'No']),
     ]);
     else csvDownload('Sweet-Rascal-Activity-' + from + '-' + to + '.csv', [
-      ['Order', 'Time', 'Staff', 'Action', 'Details'],
-      ...activity.map(event => [event.orderId, event.at, event.actor, event.action, event.detail || '']),
+      ['Order', 'Service', 'Time', 'Staff', 'Action', 'Details'],
+      ...activity.map(event => [event.orderId, event.kind, event.at, event.actor, event.action, event.detail || '']),
     ]);
   }
   return <div className="reports">
@@ -101,7 +101,7 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
       <div id="report-filter-fields" className={'report-filter-grid' + (filtersOpen ? ' is-open' : '')}>
         <Field label="Start date"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field>
         <Field label="End date"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field>
-        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Parcel</option><option>Room guest food</option></select></Field>
+        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Parcel</option><option>Room guest food</option><option>Room booking</option></select></Field>
         {tab !== 'Activity' && <Field label={tab === 'Sales' ? 'Bills paid using' : 'Refund method'}><select value={method} onChange={event => setMethod(event.target.value)}><option>All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
       </div>
       <SearchInput value={query} onChange={setQuery} placeholder={tab === 'Activity' ? 'Search order, staff or action…' : 'Search bill, guest or reason…'} />

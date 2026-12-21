@@ -9,7 +9,7 @@ export const accessOptions = {
   full: { label: 'Manager', description: 'Owner-level operations, including billing, reports, settings, Google Contacts and staff management.' },
 } satisfies Record<AccessPreset, { label: string; description: string }>;
 
-export const billingPages: readonly Page[] = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Payments', 'Customers', 'My profile'];
+export const billingPages: readonly Page[] = ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Room booking', 'Bills', 'Payments', 'Customers', 'My profile'];
 
 export type AccountAccess = { role: Role; access: AccessPreset; roleName: string; primaryOwner: boolean };
 

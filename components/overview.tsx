@@ -42,18 +42,20 @@ function SalesChart({ bills, openReports }: { bills: Bill[]; openReports: () => 
 
 export function BillList({ bills, view, compact = false, refunds = [] }: { bills: Bill[]; view: (bill: Bill) => void; compact?: boolean; refunds?: Refund[] }) {
   const [status, setStatus] = useState('All status');
+  const [service, setService] = useState('All services');
   const billStatus = (bill: Bill) => bill.voided ? 'Voided' : refunds.some(refund => refund.billId === bill.id && refund.cancelled) ? 'Cancelled' :
     refundTotal(refunds, bill.id) > 0 ? refundTotal(refunds, bill.id) >= payable(bill.order, bill.taxRate) ? 'Refunded' : 'Part refunded' : 'Paid';
-  const visible = bills.filter(bill => status === 'All status' || billStatus(bill) === status);
+  const visible = bills.filter(bill => (status === 'All status' || billStatus(bill) === status) && (service === 'All services' || service === (bill.order.kind ?? 'Dine-in')));
   return <DataTable rows={visible} pageSize={compact ? 4 : 8} search={compact ? undefined : bill => bill.id + ' ' + guestLabel(bill.order)}
     openRow={bill => () => view(bill)}
-    mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={shortDate(bill.date) + ' · ' + bill.time}
+    mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={shortDate(bill.date) + ' · ' + bill.time + ' · ' + (bill.order.kind ?? 'Dine-in')}
       status={<Status status={billStatus(bill)} />} amount={<b>{rupees(payable(bill.order, bill.taxRate))}</b>} action="View bill" onOpen={() => view(bill)} />}
-    placeholder="Search bill or guest…" filters={compact ? undefined : <select aria-label="Bill status" value={status} onChange={e => setStatus(e.target.value)}>{['All status', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].map(value => <option key={value}>{value}</option>)}</select>}
+    placeholder="Search bill or guest…" filters={compact ? undefined : <><select aria-label="Service" value={service} onChange={e => setService(e.target.value)}>{['All services', 'Dine-in', 'Room guest food', 'Room booking', 'Parcel'].map(value => <option key={value}>{value}</option>)}</select><select aria-label="Bill status" value={status} onChange={e => setStatus(e.target.value)}>{['All status', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].map(value => <option key={value}>{value}</option>)}</select></>}
     columns={[
       { label: 'Bill no.', render: bill => <button className="text-button" onClick={() => view(bill)}>{bill.id}</button>, sort: bill => bill.id },
       { label: 'Guest', render: bill => <strong>{guestLabel(bill.order)}</strong>, sort: bill => guestLabel(bill.order) },
       { label: 'Date', render: bill => <span>{shortDate(bill.date)} <small>{bill.time}</small></span>, sort: bill => bill.date + bill.time },
+      { label: 'Service', render: bill => bill.order.kind ?? 'Dine-in' },
       { label: 'Status', render: bill => <Status status={billStatus(bill)} /> },
       { label: 'Total charged', numeric: true, render: bill => <b>{rupees(payable(bill.order, bill.taxRate))}</b>, sort: bill => payable(bill.order, bill.taxRate) },
     ]} empty="No bills in this view" />;
@@ -68,8 +70,8 @@ function OrderRows({ orders, data, open }: { orders: Visit[]; data: Database; op
 
 export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: Database; role: Role; open: (order: Visit) => void; newOrder: () => void; viewBill: (bill: Bill) => void; go: (page: 'Dining tables' | 'Orders' | 'Bills' | 'Reports') => void }) {
   const today = serviceDay();
-  const active = data.orders.filter(order => order.status === 'Open' && !order.guestLeftAt);
-  const upcoming = data.orders.filter(order => order.status === 'Upcoming').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const active = data.orders.filter(order => order.kind !== 'Room booking' && order.status === 'Open' && !order.guestLeftAt);
+  const upcoming = data.orders.filter(order => order.kind !== 'Room booking' && order.status === 'Upcoming').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const issuedToday = data.bills.filter(bill => bill.date === today && !bill.voided);
   const cancellations = new Set((data.refunds ?? []).filter(refund => refund.cancelled).map(refund => refund.billId));
   const billsToday = issuedToday.filter(bill => !cancellations.has(bill.id));
@@ -78,10 +80,10 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
   const refundsToday = (data.refunds ?? []).filter(refund => new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date(refund.at)) === today);
   const returnedSales = refundsToday.reduce((sum, refund) => sum + refund.salesAmount, 0);
   const topDishes = new Map<string, number>();
-  for (const bill of billsToday) for (const item of bill.order.items) topDishes.set(item.name, (topDishes.get(item.name) ?? 0) + item.quantity);
+  for (const bill of billsToday.filter(bill => bill.order.kind !== 'Room booking')) for (const item of bill.order.items) topDishes.set(item.name, (topDishes.get(item.name) ?? 0) + item.quantity);
   const ranked = [...topDishes].sort((a, b) => b[1] - a[1]).slice(0, 5);
   const covers = [...billsToday.map(bill => bill.order), ...active.filter(order => order.date === today)]
-    .filter(order => order.kind !== 'Parcel')
+    .filter(order => order.kind !== 'Parcel' && order.kind !== 'Room booking')
     .reduce((sum, order) => sum + order.covers + (order.extraCovers ?? 0), 0);
   const cards = [
     role === 'Staff' ? { label: 'Open orders', value: active.length, icon: Utensils, detail: 'Ready to resume' } : { label: 'Net sales today', value: rupees(sales - returnedSales), icon: IndianRupee, detail: 'Includes GST · refunds deducted' },
@@ -108,7 +110,7 @@ export function Dashboard({ data, role, open, newOrder, viewBill, go }: { data: 
         <dl className="totals">
           <div><dt>Issued sales including GST</dt><dd>{rupees(sales, true)}</dd></div>
           <div><dt>Refunded sales today</dt><dd>{rupees(returnedSales, true)}</dd></div>
-          <div><dt>Dine-in / parcel bills</dt><dd>{billsToday.filter(bill => bill.order.kind !== 'Parcel').length} / {billsToday.filter(bill => bill.order.kind === 'Parcel').length}</dd></div>
+          <div><dt>Dine-in / room food / room booking / parcel bills</dt><dd>{billsToday.filter(bill => (!bill.order.kind || bill.order.kind === 'Dine-in')).length} / {billsToday.filter(bill => bill.order.kind === 'Room guest food').length} / {billsToday.filter(bill => bill.order.kind === 'Room booking').length} / {billsToday.filter(bill => bill.order.kind === 'Parcel').length}</dd></div>
         </dl><button className="text-button" onClick={() => go('Reports')}>Filter and download records <ArrowRight size={15} /></button>
       </section>
     </div>}

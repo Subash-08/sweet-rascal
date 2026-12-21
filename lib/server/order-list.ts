@@ -17,7 +17,7 @@ export async function orderList(params: URLSearchParams, user: WorkspaceUser) {
     !['oldest', 'newest', 'reference', 'reference-desc', 'guest', 'guest-desc'].includes(sort) || q.length > 80 || ![20, 50].includes(pageSize) || !Number.isSafeInteger(requested) || requested < 1) {
     throw new ApiError(400, 'Check the order filters and page number.');
   }
-  const conditions: Record<string, unknown>[] = [];
+  const conditions: Record<string, unknown>[] = [{ 'payload.kind': { $ne: 'Room booking' } }];
   if (!canManageBilling(user.role, user.access)) {
     const issuedToday = await InvoiceModel.find({ date: serviceDay() }).select('orderId').maxTimeMS(5000).lean();
     conditions.push({ $or: [

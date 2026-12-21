@@ -10,6 +10,7 @@ import { contactFullName, customerPageSizes, defaultCustomerPageSize, googleCont
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog, transaction } from '../../../../lib/server/operations';
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
+import { changeRoomBooking, readRoomBooking } from '../../../../lib/server/room-booking';
 import { changeRoomFood, readRoomFood } from '../../../../lib/server/room-food';
 import { orderList } from '../../../../lib/server/order-list';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
@@ -110,6 +111,7 @@ export async function GET(request: NextRequest, context: Context) {
       const visit = last?.payload?.order as Visit | undefined;
       return json({ preferences: Object.fromEntries(returningVisitFields.filter(field => visit?.[field]).map(field => [field, visit?.[field]])) });
     }
+    if (action === 'room-booking') return json(await readRoomBooking(user, businessDto((await business())!), request.nextUrl.searchParams, id));
     if (action === 'room-food') return json(await readRoomFood(user, id));
     if (action === 'order-list') return json(await orderList(request.nextUrl.searchParams, user));
     if (action === 'history') return json(await historyPage(request.nextUrl.searchParams, user));
@@ -237,6 +239,18 @@ export async function POST(request: NextRequest, context: Context) {
     }
     const user = await requireUser(action === 'business' || action === 'users' || action === 'customer-archive');
     const input = await body(request);
+    if (action === 'room-booking') {
+      await business();
+      return json(await changeRoomBooking(input, user));
+    }
+    // Accommodation owns its issued bills and payment history.
+    if (['orders', 'checkout-payment', 'link-billed-customer', 'correct-bill', 'refunds'].includes(action)) {
+      const orderId = action === 'orders' ? input.order?.id : action === 'link-billed-customer' ? input.orderId : action === 'checkout-payment' ? input.id : undefined;
+      if (typeof orderId === 'string' && orderId.startsWith('accommodation-') ||
+        typeof input.billId === 'string' && await InvoiceModel.exists({ _id: input.billId, 'payload.order.kind': 'Room booking' })) {
+        throw new ApiError(409, 'Manage accommodation bills in Room booking.');
+      }
+    }
     if (action === 'link-billed-customer') return json(await linkBilledCustomer(input, user));
     if (action === 'customer-archive') {
       const { id, archived, revision } = z.object({ id: z.string().min(1).max(100), archived: z.boolean(), revision: z.number().int().nonnegative() }).parse(input);

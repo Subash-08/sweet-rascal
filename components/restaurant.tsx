@@ -37,12 +37,12 @@ const RoomGuestFood = dynamic(() => import('./room-guest-food').then(module => m
   loading: () => <p role="status">Opening room food preview…</p>,
 });
 const navigation = [
-  { label: 'SERVICE', pages: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Bills', 'Payments'] },
+  { label: 'SERVICE', pages: ['Overview', 'Dining tables', 'Orders', 'Billing desk', 'Room guest food', 'Room booking', 'Bills', 'Payments'] },
   { label: 'MANAGE', pages: ['Customers', 'Menu', 'Reports', 'Activity', 'Staff & access', 'Settings'] },
 ] as { label: string; pages: Page[] }[];
 const icons = {
   Overview: LayoutDashboard, 'Dining tables': LayoutGrid, Orders: ClipboardList, 'Billing desk': ReceiptText, Activity: History, Bills: FileText, Payments: Wallet,
-  Customers: Users, Menu: Utensils, Reports: BarChart3, 'Staff & access': ShieldCheck, Settings: Settings2, 'My profile': UserRound, 'Room guest food': BedDouble,
+  Customers: Users, Menu: Utensils, Reports: BarChart3, 'Staff & access': ShieldCheck, Settings: Settings2, 'My profile': UserRound, 'Room guest food': BedDouble, 'Room booking': BedDouble,
 };
 const quickPages = ['Dining tables', 'Orders', 'Billing desk', 'Bills'] as const;
 const slowerRefreshPages: readonly Page[] = ['Customers', 'Settings', 'My profile', 'Staff & access'];
@@ -210,6 +210,10 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       if (!active) return;
       workspaceRequest('invoice?' + new URLSearchParams({ id: selectedBillId })).then(result => {
         if (!active) return;
+        if (result.bill.order.kind === 'Room booking' && result.bill.roomBooking && page !== 'Room booking') {
+          router.replace(pagePaths['Room booking'] + '?' + new URLSearchParams({ booking: result.bill.roomBooking.id, invoice: '1' }));
+          return;
+        }
         update(state => ({ ...state, bills: [...state.bills.filter(item => item.id !== selectedBillId), result.bill],
           orders: result.order ? putOrder(state, result.order) : state.orders,
           refunds: [...(state.refunds ?? []).filter(item => item.billId !== selectedBillId), ...result.refunds] }));
@@ -217,7 +221,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       }).catch(error => { if (active) setBillLoad({ id: selectedBillId, error: error.message }); });
     });
     return () => { active = false; };
-  }, [connected, selectedBillId, billRetry]);
+  }, [connected, selectedBillId, billRetry, router, page]);
 
   useEffect(() => {
     if (!drawer) return;
@@ -317,7 +321,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     let active = true;
     workspaceRequest('order?' + new URLSearchParams({ id: billingOrderId })).then(({ order, billId }) => {
       if (!active) return;
-      if (billId || !activeOrder(order) || order.kind === 'Room guest food') {
+      if (billId || !activeOrder(order) || order.kind === 'Room guest food' || order.kind === 'Room booking') {
         setBillingLoad({ id: billingOrderId, billId, closed: true, error: billId ? 'This order has already been billed.' : 'This order is unavailable at the billing desk.' });
         return;
       }
@@ -413,6 +417,12 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     go('Orders'); setDetail({ kind: 'order', order }); setStartOptions(false);
   }
   function openOrder(order: Visit, atDesk = false) {
+    if (order.kind === 'Room booking') {
+      const bill = database.bills.find(item => item.order.id === order.id);
+      if (bill) viewBill(bill);
+      else router.push(pagePaths['Room booking'] + '?' + new URLSearchParams({ booking: order.roomBooking?.id ?? order.id.replace(/^accommodation-/, '') }));
+      return;
+    }
     if (order.kind === 'Room guest food') {
       router.push(pagePaths['Room guest food'] + '?' + new URLSearchParams({ account: order.id }));
       return;
@@ -466,6 +476,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       if (controller.signal.aborted || historyRequest.current !== controller || historyLocation.current !== requestedAt) return;
       if (result.order.kind === 'Room guest food') { protectNavigation(() => openOrder(result.order)); return; }
       if (result.billId) { protectNavigation(() => viewBillId(result.billId)); return; }
+      if (result.order.kind === 'Room booking') { protectNavigation(() => openOrder(result.order)); return; }
       if (!activeOrder(result.order)) { setMessage('This order is closed. Its changes remain available in Activity.'); return; }
       protectNavigation(() => {
         update(state => ({ ...state, orders: putOrder(state, result.order) }));
@@ -734,7 +745,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     else syncAttempts.current.set(guest.id, (syncAttempts.current.get(guest.id) ?? 0) + 1);
   }
   const order = detail?.kind === 'order' && (!billingOrderId || billingEditorOpen) ? detail.order
-    : sampleBillingOrder && activeOrder(sampleBillingOrder) && sampleBillingOrder.kind !== 'Room guest food' ? sampleBillingOrder : undefined;
+    : sampleBillingOrder && activeOrder(sampleBillingOrder) && sampleBillingOrder.kind !== 'Room guest food' && sampleBillingOrder.kind !== 'Room booking' ? sampleBillingOrder : undefined;
   const latestOrder = order?.id ? data.orders.find(item => item.id === order.id) : undefined;
   const orderChangedElsewhere = Boolean(connected && order && latestOrder && (latestOrder.revision ?? 0) > (order.revision ?? 0));
   const bill = connected ? data.bills.find(item => item.id === selectedBillId) : detail?.kind === 'bill' ? data.bills.find(item => item.id === detail.id) : undefined;
@@ -784,11 +795,11 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   </>;
   else if (bill && (page === 'Bills' || Boolean(selectedBillId))) {
     const visit = database.orders.find(item => item.id === bill.order.id);
-    const awaitingDeparture = visit?.kind !== 'Room guest food' && visit?.status === 'Billed' && visit.takenAt && !visit.guestLeftAt;
+    const awaitingDeparture = visit?.kind !== 'Room guest food' && visit?.kind !== 'Room booking' && visit?.status === 'Billed' && visit.takenAt && !visit.guestLeftAt;
     body = <BillPreview key={bill.id} bill={bill} refunds={data.refunds} table={bill.tableName ?? (bill.order.table ? tableName(database, bill.order.table) : '')}
       linkedCustomer={visit?.guestId ? { id: visit.guestId, name: visit.guest, phone: visit.guestPhone ?? '' } : undefined}
-      close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={manageBilling}
-      refundPending={Boolean(connected && manageBilling && hasPendingRefund(bill.id))} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && manageBilling ? async input => {
+      close={connected ? closeBill : () => go('Bills')} backLabel={connected ? 'Back to ' + page.toLowerCase() : 'Bills'} canVoid={manageBilling && bill.order.kind !== 'Room booking'}
+      refundPending={Boolean(connected && manageBilling && hasPendingRefund(bill.id))} onVoid={() => { refundLock.current = false; setRefundBill(bill); }} onCorrect={connected && manageBilling && bill.order.kind !== 'Room booking' ? async input => {
       const result = await requestMutation('correct-bill', input);
       update(state => ({ ...state, bills: [...state.bills.filter(item => item.id !== result.bill.id), result.bill],
         orders: result.order ? putOrder(state, result.order) : state.orders,
@@ -797,6 +808,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     } : undefined} onDeparture={awaitingDeparture ? () => setDeparture(visit) : undefined} />;
   }
   else switch (page) {
+    case 'Room booking': break;
     case 'Room guest food': body = <RoomGuestFood role={role} manageBilling={manageBilling} business={data.business} dishes={data.dishes} tables={data.tables} storageScope={connected?.user.id ?? 'demo'} connected={Boolean(connected)} key={searchParams.get('account') ?? ''} focusId={searchParams.get('account') ?? undefined}
       occupied={database.orders.filter(visit => visit.kind !== 'Room guest food' && occupiesTable(visit)).map(visit => visit.table)}
       onSaved={() => setReadVersion(value => value + 1)} openInvoice={viewBillId} saveCustomer={async guest => {
@@ -894,7 +906,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
           </div>
         </details></div>
       </header>
-      <main className="main-content" id="main" tabIndex={-1}>{!connected && <p className="workspace-stage" role="status">Demo workspace · Sample data is saved in this browser only. Configure MongoDB to use shared restaurant data.</p>}{saving && <p className="workspace-stage" role="status">Saving to restaurant database…</p>}{navigationPending && <p className="workspace-stage" role="status">Opening page…</p>}<WorkspaceContentContext.Provider value={allowed.includes(page) ? body : <Empty title="This page is restricted" />}>{children}</WorkspaceContentContext.Provider></main>
+      <main className="main-content" id="main" tabIndex={-1}>{!connected && <p className="workspace-stage" role="status">Demo workspace · Sample data is saved in this browser only. Configure MongoDB to use shared restaurant data.</p>}{saving && <p className="workspace-stage" role="status">Saving to restaurant database…</p>}{navigationPending && <p className="workspace-stage" role="status">Opening page…</p>}<WorkspaceContentContext.Provider value={allowed.includes(page) ? body : <Empty title="This page is restricted" />}>{allowed.includes(page) ? children : <Empty title="This page is restricted" />}</WorkspaceContentContext.Provider></main>
       <nav className="mobile-nav" aria-label="Quick navigation">
         {quickPages.map(item => { const Icon = icons[item]; return <Link href={pagePaths[item]} key={item} aria-current={page === item ? 'page' : undefined} onClick={event => navigateLink(event, item)}><Icon size={20} aria-hidden="true" />{item === 'Dining tables' ? 'Tables' : item === 'Billing desk' ? 'Billing' : item}</Link>; })}
         <button ref={moreButton} onClick={() => setDrawer(!drawer)} aria-haspopup="dialog" aria-expanded={drawer} aria-controls="workspace-sidebar"><Ellipsis size={20} aria-hidden="true" /> More</button>

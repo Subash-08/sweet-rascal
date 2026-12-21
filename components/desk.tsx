@@ -17,9 +17,9 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
   const [departing, setDeparting] = useState<Visit>();
   const settled = (visit: Visit) => data.bills.find(bill => bill.order.id === visit.id);
   const cancelledBills = new Set(data.refunds?.filter(refund => refund.cancelled).map(refund => refund.billId));
-  const live = data.orders.filter(visit => visit.status === 'Open' || visit.status === 'Upcoming' || visit.status === 'Draft');
+  const live = data.orders.filter(visit => visit.kind !== 'Room booking' && ['Open', 'Upcoming', 'Draft'].includes(visit.status));
   const ready = live.filter(visit => visit.kind === 'Room guest food' && visit.items.length > 0 || visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0);
-  const issued = data.orders.filter(visit => visit.status === 'Billed' && settled(visit));
+  const issued = data.orders.filter(visit => visit.kind !== 'Room booking' && visit.status === 'Billed' && settled(visit));
   const rows = tab === 'Waiting for bill' ? ready : tab === 'Open orders' ? live : issued;
   function ticketStatus(visit: Visit, bill?: Bill) {
     if (bill?.voided) return <Badge tone="red">Voided</Badge>;
@@ -82,14 +82,15 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
 
 const dateTime = new Intl.DateTimeFormat('en-IN', { timeZone, dateStyle: 'medium', timeStyle: 'medium' });
 export function Activity({ data }: { data: Database }) {
-  const rows = data.orders.flatMap(visit => (visit.events ?? []).map(entry => ({ ...entry, order: visit.id }))).sort((a, b) => b.at.localeCompare(a.at));
+  const rows = data.orders.flatMap(visit => (visit.events ?? []).map(entry => ({ ...entry, order: visit.id, service: visit.kind ?? 'Dine-in' }))).sort((a, b) => b.at.localeCompare(a.at));
   return <><Title title="Service activity" subtitle="Review the time and staff member behind order updates and corrections." />
-    <DataTable rows={rows} search={entry => [entry.order, entry.actor, entry.action, entry.detail].join(' ')} placeholder="Find an order, action or staff member…"
+    <DataTable rows={rows} search={entry => [entry.order, entry.service, entry.actor, entry.action, entry.detail].join(' ')} placeholder="Find an order, action or staff member…"
       mobileCard={entry => <TicketCard reference={entry.order} guest={entry.action} status={<Badge>{entry.actor}</Badge>}
-        context={[dateTime.format(new Date(entry.at)) + ' IST', entry.detail].filter(Boolean).join(' · ')} />}
+        context={[dateTime.format(new Date(entry.at)) + ' IST', entry.service, entry.detail].filter(Boolean).join(' · ')} />}
       empty="No service events recorded yet" columns={[
         { label: 'Time (IST)', render: entry => <span className="desk-service"><Clock3 size={15} />{dateTime.format(new Date(entry.at))}</span>, sort: entry => entry.at },
         { label: 'Order', render: entry => entry.order, sort: entry => entry.order },
+        { label: 'Service', render: entry => entry.service },
         { label: 'Staff member', render: entry => entry.actor, sort: entry => entry.actor },
         { label: 'Event', render: entry => <strong>{entry.action}</strong> },
         { label: 'Details', render: entry => entry.detail || '—' },

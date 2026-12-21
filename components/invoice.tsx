@@ -1,5 +1,7 @@
 'use client';
 
+import BookingInvoice from '../modules/room-booking/booking-invoice';
+
 import { useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Download, Printer } from 'lucide-react';
 import { methods, type Bill, type Payment, type Refund, refundTotal, rupees, sessions, shortDate, sumPayments, totals, visitTotals } from '../lib/demo';
@@ -25,7 +27,7 @@ export type BillPreviewProps = {
 
 const money = (amount: number) => rupees(amount);
 const relationshipOptions = ['Solo', 'Family', 'Friends', 'Girl Friend / ’s', 'Companion'];
-const ratingOptions = ['Super friendly', 'Friendly', 'Unfriendly', 'Reserved', 'Arrogant', 'Pain in the neck'];
+const ratingOptions = ['Super Friendly', 'Friendly', 'Unfriendly', 'Reserved', 'Arrogant', 'Pain in the Neck'];
 const paperAddress = ['# 5, Lover’s Lane, Yercaud - 636 601', 'Shevaroyan Hills, Madras Presidency'];
 const defaultAddress = /^#?\s*5,?\s+lover['’]s lane,\s*yercaud,\s*tamil nadu\s+636\s*601\.?$/i;
 const chefName = 'Com. Dr. Vishu Kaliappan';
@@ -89,8 +91,8 @@ export function InvoiceBackPrint() {
   const sheet = useRef<HTMLElement>(null);
   const printing = useRef(false);
   return <section className="panel settings-panel section-spacing">
-    <h2>A4 printing</h2>
-    <p className="hint">Print the guest letter on blank sheets. In the print dialog, choose All pages, one copy and single-sided printing. Use Print front only in Bills when you reuse those sheets.</p>
+    <h2>A4 Printing</h2>
+    <p className="hint">Print the guest letter on blank sheets. In the print dialog, choose All pages, one copy and single-sided printing. Use Print Front Only in Bills when you reuse those sheets.</p>
     <form onSubmit={async event => {
       event.preventDefault();
       if (!sheet.current || printing.current) return;
@@ -103,10 +105,10 @@ export function InvoiceBackPrint() {
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not prepare the back-side letter.'); }
       finally { printing.current = false; setBusy(false); }
     }}>
-      <Field label="Number of copies"><input type="number" min={1} max={100} step={1} required value={copies}
+      <Field label="Number of Copies"><input type="number" min={1} max={100} step={1} required value={copies}
         onChange={event => setCopies(event.target.value)} disabled={busy} /></Field>
       <div className="row section-spacing">
-        <button type="submit" className="btn primary" disabled={busy}><Printer size={16} />{busy ? 'Preparing print…' : 'Print back side only'}</button>
+        <button type="submit" className="btn primary" disabled={busy}><Printer size={16} />{busy ? 'Preparing Print…' : 'Print Back Side Only'}</button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
@@ -131,20 +133,20 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
     ...(saving ? [{ label: 'Discount', amount: -saving }] : []),
     { label: `CGST ${bill.taxRate}%`, amount: tax },
     { label: `SGST ${bill.taxRate}%`, amount: tax },
-    { label: 'Grand total', amount: payable, emphasis: true },
+    { label: 'Grand Total', amount: payable, emphasis: true },
   ];
   if (order.advance && advance > 0) amountRows.push({
     label: 'Advance', amount: advance, paymentMethods: <PaymentTicks label="Advance payment methods" payments={[order.advance]} />,
   });
   amountRows.push({
-    label: advance ? 'Balance paid' : bill.roomFood && returned ? 'Amount collected' : 'Amount paid', amount: checkoutPaid,
+    label: advance ? 'Balance Paid' : bill.roomFood && returned ? 'Amount Collected' : 'Amount Paid', amount: checkoutPaid,
     paymentMethods: <PaymentTicks label="Checkout payment methods" payments={bill.payments} />,
   });
   if (returned) amountRows.push(
-    { label: 'Returned to customer', amount: -returned },
-    { label: bill.roomFood ? 'Net paid after refund' : 'Net amount paid', amount: paid + advance },
+    { label: 'Returned to Customer', amount: -returned },
+    { label: bill.roomFood ? 'Net Paid After Refund' : 'Net Amount Paid', amount: paid + advance },
   );
-  if (due) amountRows.push({ label: 'Balance due', amount: due, emphasis: true });
+  if (due) amountRows.push({ label: 'Balance Due', amount: due, emphasis: true });
   const usedRows = Math.max(1, order.items.length) + (bill.roomFood?.groups.length ?? 0) * 2;
   const blankRows = Math.max(0, 12 - usedRows);
   const invoiceDateTime = [formatDate(bill.date), bill.time].filter(Boolean).join(' @ ');
@@ -153,7 +155,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
   let dishNumber = 0;
   const dishRow = (item: Bill['order']['items'][number], key: string) => <tr className="sr-invoice-dish-row" key={key}>
     <td>{++dishNumber}</td><td>{item.name}{item.note && <small>{item.note}</small>}</td><td data-label="Qty">{item.quantity}</td>
-    <td data-label="Unit price">{money(item.price)}</td><td data-label="Amount">{money(item.price * item.quantity)}</td>
+    <td data-label="Unit Price">{money(item.price)}</td><td data-label="Amount">{money(item.price * item.quantity)}</td>
   </tr>;
 
   return (
@@ -161,11 +163,11 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
       <header className="sr-invoice-head">
         <div className="sr-invoice-stamp">
           <strong>GSTIN: {business.gstin}</strong>
-          <span className="sr-invoice-number">Itemized bill No. <b>{bill.id}</b></span>
-          {bill.roomFood && <span className="sr-invoice-version">Room guest food bill</span>}
+          <span className="sr-invoice-number">Itemized Bill No. <b>{bill.id}</b></span>
+          {bill.roomFood && <span className="sr-invoice-version">Room Guest Food Bill</span>}
           <ul aria-label="Guest record">
             <Tick label={<strong className="sr-invoice-blacklist">Blacklist</strong>} checked={order.blacklist === true} />
-            <Tick label="No need to blacklist" checked={order.blacklist !== true} />
+            <Tick label="No Need to Blacklist" checked={order.blacklist !== true} />
           </ul>
         </div>
         <div className="sr-invoice-brand">
@@ -178,43 +180,43 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
 
       <div className="sr-invoice-visit">
         <dl className="sr-invoice-fields">
-          {bill.roomFood && <><RuledField label="Room">{bill.roomFood.room}</RuledField><RuledField label="Meals from / to">{formatDate(bill.roomFood.from)}{bill.roomFood.from !== bill.roomFood.to ? ' – ' + formatDate(bill.roomFood.to) : ''}</RuledField></>}
+          {bill.roomFood && <><RuledField label="Room">{bill.roomFood.room}</RuledField><RuledField label="Meals From / To">{formatDate(bill.roomFood.from)}{bill.roomFood.from !== bill.roomFood.to ? ' – ' + formatDate(bill.roomFood.to) : ''}</RuledField></>}
           <RuledField label="Dated">{invoiceDateTime}</RuledField>
-          <RuledField label="Guest name">{order.guest}</RuledField>
-          <RuledField label="Phone number">{order.guestPhone}</RuledField>
-          {!bill.roomFood && <><RuledField label="Name of host">{order.host}</RuledField>
-          <RuledField label="Referred by">{order.referral}</RuledField>
+          <RuledField label="Guest Name">{order.guest}</RuledField>
+          <RuledField label="Phone Number">{order.guestPhone}</RuledField>
+          {!bill.roomFood && <><RuledField label="Name of Host">{order.host}</RuledField>
+          <RuledField label="Referred By">{order.referral}</RuledField>
           <div className="sr-invoice-field-pair">
-            <RuledField label="Pet name">{order.pet}</RuledField>
+            <RuledField label="Pet Name">{order.pet}</RuledField>
             <RuledField label="Breed">{order.breed}</RuledField>
           </div></>}
           <div className="sr-invoice-field-pair">
             <RuledField label="Guests">{order.extraCovers ? `${order.covers} + ${order.extraCovers}` : order.covers}</RuledField>
-            <RuledField label="Name of table">{tableName || (bill.roomFood ? '—' : 'Unassigned')}</RuledField>
+            <RuledField label="Name of Table">{tableName || (bill.roomFood ? '—' : 'Unassigned')}</RuledField>
           </div>
-          {!bill.roomFood && <><RuledField label="Place of origin">{order.nativity}</RuledField>
-          <RuledField label="Date & time of appointment">{invoiceDateTime}</RuledField>
-          <RuledField label="Happy time started at">{order.seatedAt}</RuledField>
+          {!bill.roomFood && <><RuledField label="Place of Origin">{order.nativity}</RuledField>
+          <RuledField label="Date & Time of Appointment">{invoiceDateTime}</RuledField>
+          <RuledField label="Happy Time Started At">{order.seatedAt}</RuledField>
           <div className="sr-invoice-field-pair">
             <RuledField label="From">{order.hometown}</RuledField>
-            <RuledField label="Place of stay at Yercaud">{order.stay}</RuledField>
+            <RuledField label="Place of Stay at Yercaud">{order.stay}</RuledField>
           </div></>}
         </dl>
         {!bill.roomFood ? <ul className="sr-invoice-meals" aria-label="Meal session">
           {mealOptions.map(session => <Tick key={session} label={session} checked={session === order.session} />)}
-        </ul> : <div className="sr-invoice-room-note"><strong>Meals included</strong>{Array.from(new Set(bill.roomFood.groups.map(group => group.session))).map(session => <span key={session}>{session}</span>)}</div>}
+        </ul> : <div className="sr-invoice-room-note"><strong>Meals Included</strong>{Array.from(new Set(bill.roomFood.groups.map(group => group.session))).map(session => <span key={session}>{session}</span>)}</div>}
       </div>
 
       <table className="sr-invoice-items" aria-label="Itemized dishes">
         <colgroup><col /><col /><col /><col /><col /></colgroup>
         <thead><tr className="sr-invoice-print-ref"><th colSpan={5}>Sweet Rascal · Bill {bill.id}{bill.voided ? ' · Voided' : ''}</th></tr><tr>
-          <th scope="col">No.</th><th scope="col">Dish savoured</th><th scope="col">Qty</th><th scope="col">Cost per dish</th><th scope="col">Amount</th>
+          <th scope="col">No.</th><th scope="col">Dish Savoured</th><th scope="col">Qty</th><th scope="col">Cost per Dish</th><th scope="col">Amount</th>
         </tr></thead>
         <tbody>
           {bill.roomFood ? bill.roomFood.groups.flatMap(group => [
             <tr className="sr-invoice-meal-heading" key={group.id + '-heading'}><td colSpan={5}>{formatDate(group.date)} · {group.session}</td></tr>,
             ...group.items.map((item, index) => dishRow(item, group.id + '-' + index)),
-            <tr className="sr-invoice-meal-subtotal" key={group.id + '-subtotal'}><td colSpan={4}>{group.session} subtotal</td><td>{money(totals(group.items, 0).subtotal)}</td></tr>,
+            <tr className="sr-invoice-meal-subtotal" key={group.id + '-subtotal'}><td colSpan={4}>{group.session} Subtotal</td><td>{money(totals(group.items, 0).subtotal)}</td></tr>,
           ]) : order.items.map((item, index) => dishRow(item, `${item.id}-${index}`))}
           {order.items.length === 0 && <tr><td colSpan={5}>No dishes recorded</td></tr>}
         </tbody>
@@ -226,7 +228,7 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
       <section className="sr-invoice-closing">
         <div className="sr-invoice-settlement">
           <div className="sr-invoice-welcome">
-            {(bill.voided || due > 0) && <strong className="sr-invoice-status">{bill.voided ? 'Voided' : 'Payment pending'}</strong>}
+            {(bill.voided || due > 0) && <strong className="sr-invoice-status">{bill.voided ? 'Voided' : 'Payment Pending'}</strong>}
             <p className="sr-invoice-script">{closingWord ? <>{footer.slice(0, closingWord.index)}<br />{closingWord[1]}</> : footer}</p>
             <p>{chefName} · Signature Chef &amp; Recipe Creator</p>
           </div>
@@ -243,14 +245,23 @@ function InvoiceSheet({ bill, table, mono }: { bill: Bill; table: string; mono: 
           <Choices label="Party relationship" options={relationshipOptions} value={order.relationship} relationship />
           <Choices label="Guest rating" options={ratingOptions} value={order.rating} />
         </footer>
-        <p className="sr-invoice-turn-over">Please turn over</p>
+        <p className="sr-invoice-turn-over">Please Turn Over</p>
       </section>
       <InvoiceReverse />
     </article>
   );
 }
 
-export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, refundPending, onVoid, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
+export function BillPreview(props: BillPreviewProps) {
+  if (props.bill.order.kind === 'Room booking' || props.bill.roomBooking) {
+    return props.bill.roomBooking
+      ? <BookingInvoice booking={{ ...props.bill.roomBooking, invoice: props.bill.roomBooking.invoice ?? { id: props.bill.id, issuedAt: props.bill.date + 'T' + props.bill.time, version: (props.bill.correctionVersion ?? 0) + 1, markedForReview: Boolean(props.bill.gstReview), booking: props.bill.roomBooking } }} close={props.close} business={props.bill.business} />
+      : <section className="panel"><h2>Room booking invoice</h2><p>The booking snapshot is unavailable.</p><button className="btn secondary" onClick={props.close}>Back</button></section>;
+  }
+  return <FoodBillPreview {...props} />;
+}
+
+function FoodBillPreview({ bill, table, close, backLabel = 'Bills', canVoid, refundPending, onVoid, onDeparture, refunds = [], onCorrect, linkedCustomer }: BillPreviewProps) {
   const [mono, setMono] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
@@ -265,7 +276,7 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
   const adjustable = !bill.voided && !billRefunds.some(refund => refund.cancelled);
   const canRefund = canVoid && (refundPending || adjustable && returned < paid);
   const canCorrect = Boolean(onCorrect && adjustable && !refundPending);
-  if (original) return <BillPreview bill={original} table={table} close={() => setOriginal(undefined)} backLabel="Back to current bill" canVoid={false} onVoid={() => {}} />;
+  if (original) return <BillPreview bill={original} table={table} close={() => setOriginal(undefined)} backLabel="Back to Current Bill" canVoid={false} onVoid={() => {}} />;
   async function download(output: 'download' | 'print-both' | 'print-front' = 'download') {
     if (downloadLock.current) return;
     const sheet = preview.current?.querySelector<HTMLElement>('.sr-invoice-sheet');
@@ -287,37 +298,37 @@ export function BillPreview({ bill, table, close, backLabel = 'Bills', canVoid, 
           <button className="btn secondary" type="button" onClick={close}><ArrowLeft size={16} /> {backLabel}</button>
           <div className="sr-invoice-modes" role="group" aria-label="Print colour">
             <button className="btn" type="button" aria-pressed={!mono} onClick={() => setMono(false)}>Colour</button>
-            <button className="btn" type="button" aria-pressed={mono} onClick={() => setMono(true)}>Black &amp; white</button>
+            <button className="btn" type="button" aria-pressed={mono} onClick={() => setMono(true)}>Black &amp; White</button>
           </div>
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download()}><Download size={16} /> {downloading ? 'Preparing PDF…' : 'Download PDF'}</button>
           <button className="btn secondary" type="button" disabled={downloading} onClick={() => void download('print-both')}><Printer size={16} /> Print A4</button>
-          <button className="btn primary" type="button" disabled={downloading} onClick={() => void download('print-front')}><Printer size={16} /> Print front only</button>
+          <button className="btn primary" type="button" disabled={downloading} onClick={() => void download('print-front')}><Printer size={16} /> Print Front Only</button>
         </>} />
       </div>
       {(canRefund || canCorrect) && <div className="sr-invoice-controls sr-invoice-admin" role="group" aria-label="Bill actions">
-        {canRefund && <button className="btn secondary" type="button" onClick={onVoid}>{refundPending ? 'Check or retry refund' : 'Record refund'}</button>}
-        {canCorrect && <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct bill</button>}
+        {canRefund && <button className="btn secondary" type="button" onClick={onVoid}>{refundPending ? 'Check or Retry Refund' : 'Record Refund'}</button>}
+        {canCorrect && <button type="button" className="btn primary" onClick={() => setCorrecting(true)}>Correct Bill</button>}
       </div>}
       {downloadError && <p className="sr-invoice-controls error" role="alert">{downloadError}</p>}
       {onDeparture && <div className="sr-invoice-controls panel bill-departure">
         <div><strong>{bill.order.kind === 'Parcel' ? 'Confirm pickup when collected' : 'Free the table when guests leave'}</strong><p>{bill.order.kind === 'Parcel' ? 'You can do this later from the Billing Desk.' : 'The table stays occupied until you confirm departure.'}</p></div>
-        <button type="button" className="btn secondary" onClick={onDeparture}>{bill.order.kind === 'Parcel' ? 'Mark collected' : 'Confirm departure'}</button>
+        <button type="button" className="btn secondary" onClick={onDeparture}>{bill.order.kind === 'Parcel' ? 'Mark Collected' : 'Confirm Departure'}</button>
       </div>}
       <InvoiceSheet bill={bill} table={table} mono={mono} />
       {billRefunds.length > 0 && <section className="panel sr-invoice-controls bill-adjustments section-spacing">
-        <h2>Refund history</h2>
+        <h2>Refund History</h2>
         <p>Payments received {rupees(paid, true)} · Returned {rupees(returned, true)} · Net paid {rupees(Math.max(0, paid - returned), true)}</p>
         <ul>{billRefunds.map(refund => <li key={refund.id}>
           <strong>{rupees(refund.amount, true)} · {refund.method}</strong>
-          <span>{refund.reason}{refund.cancelled ? ' · Bill cancelled' : ''}</span>
+          <span>{refund.reason}{refund.cancelled ? ' · Bill Cancelled' : ''}</span>
         </li>)}</ul>
       </section>}
       {!!bill.correctionVersion && <section className="panel sr-invoice-controls bill-adjustments">
-        <h2>Correction history</h2><p>Current version {bill.correctionVersion}. Original invoice retained.</p>
+        <h2>Correction History</h2><p>Current version {bill.correctionVersion}. Original invoice retained.</p>
         <button className="btn secondary" onClick={async () => {
           try { const result = await workspaceRequest('invoice?' + new URLSearchParams({ id: bill.id })); setHistory(result.corrections); }
           catch (error) { setDownloadError(error instanceof Error ? error.message : 'Could not load corrections.'); }
-        }}>Show corrections</button>
+        }}>Show Corrections</button>
         {history?.map(entry => <p key={entry.id}>{entry.at} · {entry.actor} · {entry.reason}</p>)}
         <button className="btn secondary" onClick={async () => {
           try { setOriginal((await workspaceRequest('invoice?' + new URLSearchParams({ id: bill.id }))).originalBill); }

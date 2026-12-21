@@ -12,7 +12,7 @@ import { csvResponse, xlsxResponse } from './tabular-export';
 const statuses = ['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'] as const;
 const filters = z.object({
   from: day, to: day, q: z.string().trim().max(80), rate: z.string(), series: z.string().trim().regex(/^[a-z\d]{0,12}$/i),
-  service: z.enum(['all', 'Dine-in', 'Room guest food', 'Parcel']),
+  service: z.enum(['all', 'Dine-in', 'Room guest food', 'Room booking', 'Parcel']),
   method: z.enum(['all', ...methods]), status: z.enum(statuses), review: z.enum(['all', 'marked', 'unmarked']),
   page: z.coerce.number().int().min(1).max(100_000),
 });

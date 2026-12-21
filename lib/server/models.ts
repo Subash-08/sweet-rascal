@@ -108,6 +108,12 @@ invoiceSchema.index({ 'correctedPayload.order.guestId': 1, date: -1, _id: -1 }, 
 const refundSchema = new Schema({ _id: String, billId: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true } }, options);
 refundSchema.index({ billId: 1, createdAt: -1 });
 refundSchema.index({ 'payload.at': -1, _id: -1 });
+const accommodationRoomSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, revision: { type: Number, required: true } }, options);
+const accommodationBookingSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, revision: { type: Number, required: true } }, options);
+accommodationBookingSchema.index({ 'payload.roomId': 1, 'payload.status': 1, 'payload.checkIn': 1 });
+accommodationBookingSchema.index({ 'payload.checkIn': -1, _id: 1 });
+accommodationBookingSchema.index({ 'payload.invoice.id': 1 }, { sparse: true });
+const accommodationCommandSchema = new Schema({ _id: String, signature: { type: String, required: true }, actor: { type: String, required: true }, response: { type: Schema.Types.Mixed, required: true } }, options);
 const counterSchema = new Schema({ _id: String, value: { type: Number, default: 0 } });
 auditSchema.index({ at: -1, _id: -1 });
 auditSchema.index({ entityId: 1, at: -1 });
@@ -142,6 +148,20 @@ export const InvoiceModel = registered<InferSchemaType<typeof invoiceSchema>>('R
 export const RefundModel = registered<InferSchemaType<typeof refundSchema>>('RestaurantRefund', refundSchema);
 export const CounterModel = registered<InferSchemaType<typeof counterSchema>>('RestaurantCounter', counterSchema);
 
+export const AccommodationRoomModel = registered('RestaurantAccommodationRoom', accommodationRoomSchema);
+export const AccommodationBookingModel = registered('RestaurantAccommodationBooking', accommodationBookingSchema);
+export const AccommodationCommandModel = registered('RestaurantAccommodationCommand', accommodationCommandSchema);
+
+let accommodationIndexes: Promise<void> | undefined;
+export function ensureAccommodationIndexes() {
+  accommodationIndexes ??= Promise.all([AccommodationRoomModel, AccommodationBookingModel, AccommodationCommandModel].map(async model => {
+    // Existing installs disable autoIndex. Initialize new collections outside the transaction.
+    await model.createCollection().catch(error => { if (error?.code !== 48) throw error; });
+    await model.createIndexes();
+  })).then(() => {}).catch(error => { accommodationIndexes = undefined; throw error; });
+  return accommodationIndexes;
+}
+
 let readIndexes: Promise<void> | undefined;
 export function ensureReadIndexes() {
   readIndexes ??= Promise.all([OrderModel, InvoiceModel, RefundModel, RoomCommandModel].map(model => model.createIndexes())).then(() => {})
@@ -151,6 +171,6 @@ export function ensureReadIndexes() {
 
 /** Only add declared indexes. Existing indexes are never dropped automatically. */
 export async function ensureIndexes() {
-  await Promise.all([UserModel, SessionModel, CustomerModel, BusinessModel, IntegrationModel, LockModel, AttemptModel, AuditModel, CatalogModel, OrderModel, InvoiceModel, RefundModel, CounterModel, RoomCommandModel]
+  await Promise.all([UserModel, SessionModel, CustomerModel, BusinessModel, IntegrationModel, LockModel, AttemptModel, AuditModel, CatalogModel, OrderModel, InvoiceModel, RefundModel, CounterModel, RoomCommandModel, AccommodationRoomModel, AccommodationBookingModel, AccommodationCommandModel]
     .map(async model => model.createIndexes()));
 }

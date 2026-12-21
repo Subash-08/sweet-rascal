@@ -26,7 +26,7 @@ const serviceDate = (path: string) => ({ $dateToString: { date: { $toDate: path 
 const findCancellation: PipelineStage.Lookup = { $lookup: { from: RefundModel.collection.name, localField: '_id', foreignField: 'billId',
   pipeline: [{ $match: { 'payload.cancelled': true } }, { $limit: 1 }, { $project: { _id: 1 } }], as: '_cancellation' } };
 const guestCount = { $add: [{ $ifNull: ['$payload.order.covers', 0] }, { $ifNull: ['$payload.order.extraCovers', 0] }] };
-const guestsPerBill = { $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 0, guestCount] };
+const guestsPerBill = { $cond: [{ $in: ['$payload.order.kind', ['Parcel', 'Room booking']] }, 0, guestCount] };
 
 function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
   const today = serviceDay();
@@ -41,7 +41,7 @@ function filters(params: URLSearchParams, user: WorkspaceUser): Filters {
   if (!validDay(value.from) || !validDay(value.to) || value.from > value.to) throw new ApiError(400, 'Choose a valid start date on or before the end date.');
   if (Date.parse(value.to) - Date.parse(value.from) > 365 * 86_400_000) throw new ApiError(400, 'Choose up to 366 days at a time.');
   if (!manageBilling && (value.from !== today || value.to !== today)) throw new ApiError(403, 'This account can only view today’s bill and payment history.');
-  if (value.q.length > 80 || !['all', 'Dine-in', 'Parcel', 'Room guest food'].includes(value.service) || !['all', 'Cash', 'UPI', 'Card'].includes(value.method) ||
+  if (value.q.length > 80 || !['all', 'Dine-in', 'Parcel', 'Room guest food', 'Room booking'].includes(value.service) || !['all', 'Cash', 'UPI', 'Card'].includes(value.method) ||
     !['all', 'Paid', 'Part refunded', 'Refunded', 'Cancelled', 'Voided'].includes(value.status)) throw new ApiError(400, 'Check the search and filters.');
   if (value.resource === 'activity') { value.method = 'all'; if (!['newest', 'oldest'].includes(value.sort)) throw new ApiError(400, 'Sort activity by time.'); }
   if (value.customer && (!/^[a-z\d-]{1,100}$/i.test(value.customer) || !['bills', 'sales'].includes(value.resource))) throw new ApiError(400, 'Choose a valid customer in bill history.');
@@ -63,19 +63,32 @@ export function financialStages(): PipelineStage[] {
     { $set: { _sales: { $add: ['$_net', { $multiply: ['$_tax', 2] }] } } },
     { $set: { _sales: { $cond: [{ $eq: ['$payload.order.roundToRupee', true] },
       { $multiply: [100, { $floor: { $divide: [{ $add: ['$_sales', 50] }, 100] } }] }, '$_sales'] } } },
-    { $set: { _total: { $add: ['$_sales', '$_tip'] } } },
+    // Accommodation is priced GST-inclusive. Recover the issued CGST from the rounded
+    // inclusive amount to avoid a one-paise difference when taxing the projected base.
+    { $set: { _tax: { $cond: [
+      { $eq: ['$payload.order.kind', 'Room booking'] },
+      { $floor: { $add: [{ $divide: [{ $multiply: ['$_sales', '$payload.taxRate'] }, { $add: [100, { $multiply: ['$payload.taxRate', 2] }] }] }, 0.5] } },
+      '$_tax',
+    ] } } },
+    { $set: { _net: { $cond: [{ $eq: ['$payload.order.kind', 'Room booking'] }, { $subtract: ['$_sales', { $multiply: ['$_tax', 2] }] }, '$_net'] },
+      _total: { $add: ['$_sales', '$_tip'] } } },
   ];
 }
 export function billStatusStages(idField: string, totalField: string, voided: object): (PipelineStage.Lookup | PipelineStage.Set)[] {
   return [
     { $lookup: { from: RefundModel.collection.name, localField: idField, foreignField: 'billId', pipeline: [
-      { $group: { _id: null, amount: { $sum: '$payload.amount' }, tax: { $sum: '$payload.taxAmount' }, cancelled: { $max: '$payload.cancelled' } } },
+      { $group: { _id: null, amount: { $sum: '$payload.amount' }, sales: { $sum: '$payload.salesAmount' }, tax: { $sum: '$payload.taxAmount' }, cancelled: { $max: '$payload.cancelled' } } },
     ], as: '_refunds' } },
     { $set: { _returned: { $ifNull: [{ $arrayElemAt: ['$_refunds.amount', 0] }, 0] }, _cancelled: { $ifNull: [{ $arrayElemAt: ['$_refunds.cancelled', 0] }, false] } } },
+    { $set: { _statusReturned: { $cond: [
+      { $eq: ['$payload.order.kind', 'Room booking'] },
+      { $ifNull: [{ $arrayElemAt: ['$_refunds.sales', 0] }, 0] },
+      '$_returned',
+    ] } } },
     { $set: { status: { $switch: { branches: [
       { case: voided, then: 'Voided' }, { case: '$_cancelled', then: 'Cancelled' },
-      { case: { $and: [{ $gt: ['$_returned', 0] }, { $gte: ['$_returned', totalField] }] }, then: 'Refunded' },
-      { case: { $gt: ['$_returned', 0] }, then: 'Part refunded' },
+      { case: { $and: [{ $gt: ['$_statusReturned', 0] }, { $gte: ['$_statusReturned', totalField] }] }, then: 'Refunded' },
+      { case: { $gt: ['$_statusReturned', 0] }, then: 'Part refunded' },
     ], default: 'Paid' } } } },
   ];
 }
@@ -84,7 +97,7 @@ function billBase(value: Filters, withStatus = true, preview = false): PipelineS
   if (value.resource === 'sales') match['payload.voided'] = { $ne: true };
   if (value.service !== 'all') match['payload.order.kind'] = value.service === 'Dine-in' ? { $in: ['Dine-in', null] } : value.service;
   if (value.method !== 'all') match.$or = [{ 'payload.payments.method': value.method }, { 'payload.order.advance.method': value.method }];
-  if (value.q) match.$and = [{ $or: [{ _id: { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.order.guest': { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.roomFood.room': { $regex: escapeRegex(value.q), $options: 'i' } }] }];
+  if (value.q) match.$and = [{ $or: [{ _id: { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.order.guest': { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.roomFood.room': { $regex: escapeRegex(value.q), $options: 'i' } }, { 'payload.roomBooking.roomName': { $regex: escapeRegex(value.q), $options: 'i' } }] }];
   const pipeline: PipelineStage[] = [{ $match: value.from ? { date: { $gte: value.from, $lte: value.to } } : {} },
     { $set: { payload: { $ifNull: ['$correctedPayload', '$payload'] } } }, { $match: match }];
   if (preview) {
@@ -133,8 +146,17 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
         { $project: { _id: 0, guest: { $ifNull: ['$correctedPayload.order.guest', '$payload.order.guest'] },
           kind: { $ifNull: ['$correctedPayload.order.kind', '$payload.order.kind'] } } },
       ], as: '_invoice' } },
-      { $project: { _id: 0, id: '$_id', billId: 1, at: '$payload.at', date: serviceDate('$payload.at'),
-        guest: { $ifNull: [{ $arrayElemAt: ['$_invoice.guest', 0] }, ''] }, kind: { $ifNull: [{ $arrayElemAt: ['$_invoice.kind', 0] }, 'Dine-in'] },
+      // A returned room deposit can precede invoice issuance.
+      { $lookup: { from: OrderModel.collection.name, localField: 'billId', foreignField: '_id', pipeline: [
+        { $match: { 'payload.kind': 'Room booking' } },
+        { $project: { _id: 1, guest: '$payload.guest', kind: '$payload.kind' } },
+      ], as: '_bookingOrder' } },
+      { $project: { _id: 0, id: '$_id',
+        billId: { $cond: [{ $gt: [{ $size: '$_bookingOrder' }, 0] }, '$$REMOVE', '$billId'] },
+        orderId: { $arrayElemAt: ['$_bookingOrder._id', 0] },
+        at: '$payload.at', date: serviceDate('$payload.at'),
+        guest: { $ifNull: [{ $arrayElemAt: ['$_invoice.guest', 0] }, { $arrayElemAt: ['$_bookingOrder.guest', 0] }, ''] },
+        kind: { $ifNull: [{ $arrayElemAt: ['$_invoice.kind', 0] }, { $arrayElemAt: ['$_bookingOrder.kind', 0] }, 'Dine-in'] },
         amount: '$payload.amount', salesAmount: '$payload.salesAmount', taxAmount: '$payload.taxAmount', tipAmount: '$payload.tipAmount',
         method: '$payload.method', reason: '$payload.reason', cancelled: '$payload.cancelled', actor: '$payload.actor' } },
     ];
@@ -151,12 +173,23 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
     ];
   } else {
     const range = { $gte: value.from, $lte: value.to };
+    const paymentType = (id: string, amount: string) => ({
+      $cond: [{ $eq: ['$payload.kind', 'Room booking'] }, {
+        $switch: { branches: [
+          { case: { $lt: [amount, 0] }, then: 'Return' },
+          { case: { $eq: [{ $arrayElemAt: [{ $map: {
+            input: { $filter: { input: { $ifNull: ['$payload.roomBooking.payments', []] }, as: 'bookingPayment', cond: { $eq: ['$$bookingPayment.id', id] } } },
+            as: 'bookingPayment', in: '$$bookingPayment.kind',
+          } }, 0] }, 'advance'] }, then: 'Advance' },
+        ], default: 'Room payment' },
+      }, 'Payment'],
+    });
     pipeline = [
       { $match: { $or: [{ 'payload.payments.date': range }, { 'payload.advance.date': range }, { 'payload.paymentReversals.date': range }, { 'payload.paymentReversals.payment.date': range }] } },
       { $set: { _payments: { $concatArrays: [
         { $cond: [{ $gt: ['$payload.advance.amount', 0] }, [{ amount: '$payload.advance.amount', method: '$payload.advance.method', date: '$payload.advance.date', type: 'Advance' }], []] },
-        { $map: { input: { $ifNull: ['$payload.payments', []] }, as: 'payment', in: { amount: '$$payment.amount', method: '$$payment.method', date: '$$payment.date', type: 'Payment' } } },
-        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', type: 'Payment' } } },
+        { $map: { input: { $ifNull: ['$payload.payments', []] }, as: 'payment', in: { amount: '$$payment.amount', method: '$$payment.method', date: '$$payment.date', type: paymentType('$$payment.id', '$$payment.amount') } } },
+        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', type: paymentType('$$entry.id', '$$entry.payment.amount') } } },
         { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: { $multiply: ['$$entry.payment.amount', -1] }, method: '$$entry.payment.method', date: '$$entry.date', type: 'Reversal', reason: '$$entry.reason' } } },
       ] } } },
       { $unwind: { path: '$_payments', includeArrayIndex: '_paymentIndex' } },
@@ -259,7 +292,8 @@ export async function dailyReport(day: string, user: WorkspaceUser): Promise<Dai
       { $facet: {
         average: [{ $group: { _id: null, amount: { $avg: '$_sales' } } }],
         dishes: [
-          { $unwind: '$payload.order.items' },
+          { $match: { 'payload.order.kind': { $ne: 'Room booking' } } },
+      { $unwind: '$payload.order.items' },
           { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' },
             subtotal: { $sum: { $multiply: ['$payload.order.items.price', '$payload.order.items.quantity'] } } } },
           { $sort: { quantity: -1, _id: 1 } },
@@ -343,10 +377,10 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
     });
   }
   if (trendOnly) return { trend: formatTrend(await trendQuery()) };
-  const activeMatch = { status: 'Open', 'payload.guestLeftAt': { $in: [null, ''] } };
+  const activeMatch = { status: 'Open', 'payload.kind': { $ne: 'Room booking' }, 'payload.guestLeftAt': { $in: [null, ''] } };
   const activeBill = { $eq: [{ $size: '$_cancellation' }, 0] };
   const activeValue = (value: number | string | object) => ({ $cond: [activeBill, value, 0] });
-  type Daily = { _id: string; sales: number; salesForAverage: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number };
+  type Daily = { _id: string; sales: number; salesForAverage: number; tips: number; count: number; guests: number; dineIn: number; parcel: number; roomFood: number; roomBooking: number };
   const billRange = base(from, to);
   const sameTrend = trendFrom === from && trendTo === to;
   const currentRange = from <= today && today <= to;
@@ -367,13 +401,14 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
         salesForAverage: { $sum: activeValue('$_sales') }, tips: { $sum: '$_tip' }, count: { $sum: activeValue(1) },
         guests: { $sum: activeValue(guestsPerBill) },
         dineIn: { $sum: activeValue({ $cond: [{ $eq: [{ $ifNull: ['$payload.order.kind', 'Dine-in'] }, 'Dine-in'] }, 1, 0] }) },
+        roomBooking: { $sum: activeValue({ $cond: [{ $eq: ['$payload.order.kind', 'Room booking'] }, 1, 0] }) },
         roomFood: { $sum: activeValue({ $cond: [{ $eq: ['$payload.order.kind', 'Room guest food'] }, 1, 0] }) },
         parcel: { $sum: activeValue({ $cond: [{ $eq: ['$payload.order.kind', 'Parcel'] }, 1, 0] }) },
       } },
     ] : [{ $match: { date: today, 'payload.voided': { $ne: true } } }, findCancellation,
       { $group: { _id: '$date', count: { $sum: activeValue(1) }, guests: { $sum: activeValue(guestsPerBill) } } }]).option({ maxTimeMS: 15000 }),
     activeQuery,
-    OrderModel.countDocuments({ status: 'Upcoming' }).maxTimeMS(15000),
+    OrderModel.countDocuments({ status: 'Upcoming', 'payload.kind': { $ne: 'Room booking' } }).maxTimeMS(15000),
     recentQuery,
     owner && !sameTrend ? trendQuery() : Promise.resolve([]),
     owner ? RefundModel.aggregate<{ sales: number }>([
@@ -384,6 +419,7 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
       { $match: { date: { $gte: from, $lte: to } } },
       { $set: { payload: { $ifNull: ['$correctedPayload', '$payload'] } } },
       { $match: { 'payload.voided': { $ne: true } } }, findCancellation, { $match: { '_cancellation.0': { $exists: false } } },
+      { $match: { 'payload.order.kind': { $ne: 'Room booking' } } },
       { $unwind: '$payload.order.items' },
       { $group: { _id: '$payload.order.items.name', quantity: { $sum: '$payload.order.items.quantity' } } },
       { $sort: { quantity: -1, _id: 1 } }, { $limit: 5 }, { $project: { _id: 0, name: '$_id', quantity: 1 } },
@@ -396,14 +432,14 @@ export async function overview(params: URLSearchParams, user: WorkspaceUser): Pr
     billsToday: daily.find(row => row._id === today)?.count ?? 0, billsIssued,
     guests: sum('guests') + (currentRange ? active[0]?.guests ?? 0 : 0),
     ...(owner ? { sales, returnedSales, netSales: sales - returnedSales, tips: sum('tips'),
-      averageBill: billsIssued ? Math.round(sum('salesForAverage') / billsIssued) : 0, dineIn: sum('dineIn'), parcel: sum('parcel'), roomFood: sum('roomFood') } : {}),
+      averageBill: billsIssued ? Math.round(sum('salesForAverage') / billsIssued) : 0, dineIn: sum('dineIn'), parcel: sum('parcel'), roomFood: sum('roomFood'), roomBooking: sum('roomBooking') } : {}),
     trend, topDishes, recent };
 }
 
 function csvColumns(resource: HistoryResource) {
-  if (resource === 'activity') return { header: ['Order', 'Service date (IST)', 'Time (UTC)', 'Staff', 'Action', 'Details'], row: (value: HistoryRow) => [value.orderId, value.date, value.at, value.actor, value.action, value.detail] };
-  if (resource === 'refunds') return { header: ['Reference', 'Bill', 'Service date (IST)', 'Time (UTC)', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
-    row: (value: HistoryRow) => [value.id, value.billId, value.date, value.at, (value.amount ?? 0) / 100, (value.salesAmount ?? 0) / 100, (value.taxAmount ?? 0) / 100, value.method, value.reason, value.actor, value.cancelled] };
+  if (resource === 'activity') return { header: ['Order', 'Service', 'Service date (IST)', 'Time (UTC)', 'Staff', 'Action', 'Details'], row: (value: HistoryRow) => [value.orderId, value.kind, value.date, value.at, value.actor, value.action, value.detail] };
+  if (resource === 'refunds') return { header: ['Reference', 'Bill / booking', 'Service', 'Service date (IST)', 'Time (UTC)', 'Amount returned (INR)', 'Sales reduction (INR)', 'GST portion (INR)', 'Method', 'Reason', 'By', 'Cancelled'],
+    row: (value: HistoryRow) => [value.id, value.billId || value.orderId, value.kind, value.date, value.at, (value.amount ?? 0) / 100, (value.salesAmount ?? 0) / 100, (value.taxAmount ?? 0) / 100, value.method, value.reason, value.actor, value.cancelled] };
   if (resource === 'payments') return { header: ['Order', 'Bill', 'Date', 'Guest', 'Service', 'Entry', 'Method', 'Amount (INR)', 'Reason'], row: (value: HistoryRow) => [value.orderId, value.billId, value.date, value.guest, value.kind, value.paymentType, value.method, (value.amount ?? 0) / 100, value.reason] };
   return { header: ['Bill', 'Date', 'Guest', 'Service', 'Status', 'Sales including GST (INR)', 'GST (INR)', 'Total charged (INR)'],
     row: (value: HistoryRow) => [value.id, value.date, value.guest, value.kind, value.status, (value.sales ?? 0) / 100, (value.gst ?? 0) / 100, (value.total ?? 0) / 100] };

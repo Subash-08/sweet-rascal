@@ -121,8 +121,8 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
     return () => { active = false; };
   }, [chartQuery, chartKey]);
 
-  const active = data.orders.filter(order => order.status === 'Open' && !order.guestLeftAt).slice(0, 4);
-  const upcoming = data.orders.filter(order => order.status === 'Upcoming')
+  const active = data.orders.filter(order => order.kind !== 'Room booking' && order.status === 'Open' && !order.guestLeftAt).slice(0, 4);
+  const upcoming = data.orders.filter(order => order.kind !== 'Room booking' && order.status === 'Upcoming')
     .sort((left, right) => (left.date + left.time).localeCompare(right.date + right.time)).slice(0, 4);
   const chartData = chartResult?.key === chartKey ? chartResult : undefined;
   const points = (chartQuery ? chartData?.trend : value?.trend) ?? [];
@@ -137,6 +137,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
     { label: 'Bill no.', render: row => <button type="button" className="text-button" style={touchTarget} aria-label={'View bill ' + billReference(row)} onClick={() => onBill(billReference(row))}>{billReference(row)}</button> },
     { label: 'Guest', render: row => <strong style={{ overflowWrap: 'anywhere' }}>{row.guest || 'Walk-in guest'}</strong> },
     { label: 'Date (IST)', render: row => <span>{shortDate(row.date)} <small>{row.time}</small></span> },
+    { label: 'Service', render: row => row.kind },
     { label: 'Status', render: row => <Status status={row.status || 'Issued'} /> },
     ...(owner ? [{ label: 'Total charged', numeric: true, render: (row: HistoryRow) => <b>{money(row.total)}</b> }] : []),
   ];
@@ -188,7 +189,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
               </section>
               <section className="panel dashboard-section"><div className="section-head"><h2>Sales details</h2><ReceiptText size={18} aria-hidden="true" /></div>
                 <dl className="totals"><div><dt>Issued sales including GST</dt><dd>{money(value.sales)}</dd></div><div><dt>Refunds recorded in this period</dt><dd>{money(value.returnedSales)}</dd></div>
-                  <div><dt>Dine-in / room food / parcel bills</dt><dd>{value.dineIn ?? '—'} / {value.roomFood ?? '—'} / {value.parcel ?? '—'}</dd></div></dl>
+                  <div><dt>Dine-in / room food / room booking / parcel bills</dt><dd>{value.dineIn ?? '—'} / {value.roomFood ?? '—'} / {value.roomBooking ?? '—'} / {value.parcel ?? '—'}</dd></div></dl>
                 <Link className="text-button" style={touchTarget} href={historyLink('reports', range)}>Filter & Download Records<ArrowRight size={15} aria-hidden="true" /></Link>
               </section>
             </div>}

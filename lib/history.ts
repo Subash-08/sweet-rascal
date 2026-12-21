@@ -1,10 +1,10 @@
-import type { Method } from './demo';
+import type { Method, Visit } from './demo';
 
 export type HistoryResource = 'bills' | 'sales' | 'refunds' | 'activity' | 'payments';
 export type HistorySort = 'newest' | 'oldest' | 'amount-desc' | 'amount-asc' | 'guest';
 export type BillStatus = 'Paid' | 'Part refunded' | 'Refunded' | 'Cancelled' | 'Voided';
 export type HistoryRow = {
-  id: string; date: string; guest: string; kind: 'Dine-in' | 'Parcel' | 'Room guest food';
+  id: string; date: string; guest: string; kind: NonNullable<Visit['kind']>;
   time?: string; billId?: string; orderId?: string; at?: string; actor?: string; action?: string; detail?: string;
   total?: number; sales?: number; gst?: number; tip?: number; status?: BillStatus;
   amount?: number; salesAmount?: number; taxAmount?: number; tipAmount?: number;
@@ -34,7 +34,7 @@ export function dailyHeadline(data: DailyReportResponse) {
 }
 export type OverviewResponse = {
   today: string; activeCount: number; upcomingCount: number; billsToday: number; billsIssued: number; guests: number;
-  sales?: number; returnedSales?: number; netSales?: number; tips?: number; averageBill?: number; dineIn?: number; parcel?: number; roomFood?: number;
+  sales?: number; returnedSales?: number; netSales?: number; tips?: number; averageBill?: number; dineIn?: number; parcel?: number; roomFood?: number; roomBooking?: number;
   trend: { day: string; amount: number }[]; topDishes: { name: string; quantity: number }[]; recent: HistoryRow[];
 };
 

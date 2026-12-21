@@ -106,7 +106,7 @@ export async function changeCheckoutPayment(input: unknown, user: WorkspaceUser)
   return transaction(async session => {
     const stored = await OrderModel.findById(request.id).session(session).lean();
     const order = stored?.payload as Visit | undefined;
-    if (!stored || !order || stored.room) throw new ApiError(404, 'Checkout order not found.');
+    if (!stored || !order || stored.room || order.kind === 'Room booking') throw new ApiError(404, 'Checkout order not found.');
     const signature = JSON.stringify(request);
     const receipt = await RoomCommandModel.findById(request.requestId).session(session).lean();
     if (receipt) {
@@ -275,6 +275,7 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
   return transaction(async session => {
     const existing = command.order.id ? await OrderModel.findById(command.order.id).session(session).lean() : command.requestId ? await OrderModel.findOne({ requestId: command.requestId }).session(session).lean() : null;
     const previous = existing?.payload as Visit | undefined;
+    if (previous?.kind === 'Room booking') throw new ApiError(409, 'Open Room booking to manage this booking.');
     if (previous?.kind === 'Room guest food' && command.type !== 'log') throw new ApiError(409, 'Open Room guest food to manage this order.');
     const retryingCreation = Boolean(previous && !command.order.id && command.type === 'save');
     const orderId = existing?._id ?? command.order.id;
@@ -394,6 +395,7 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
     const invoice = await InvoiceModel.findOne({ orderId }).session(session).lean();
     if (!record || record.status !== 'Billed' || !invoice || (invoice.payload as Bill).voided) throw new ApiError(409, 'Choose an issued order with an active bill.');
     const order = record.payload as Visit;
+    if (order.kind === 'Room booking') throw new ApiError(409, 'Open Room booking to manage the guest.');
     if (order.guestId === customerId) return { order };
     const issuedGuest = (invoice.payload as Bill).order;
     if ([order, issuedGuest].some(visit => visit.guestId || visit.guest?.trim() || visit.guestPhone?.trim())) {
@@ -426,6 +428,7 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
     const invoice = await InvoiceModel.findById(value.billId).session(session).lean();
     if (!invoice) throw new ApiError(404, 'Bill not found.');
     const bill = (invoice.correctedPayload ?? invoice.payload) as Bill;
+    if (bill.order.kind === 'Room booking' || bill.roomBooking) throw new ApiError(409, 'Open Room booking to manage payments.');
     const previous = (await RefundModel.find({ billId: value.billId }).session(session).lean()).map(row => row.payload as Refund);
     if (bill.voided || previous.some(row => row.cancelled)) throw new ApiError(409, 'This bill is already cancelled or voided.');
     const returned = previous.reduce((sum, row) => sum + row.amount, 0);
@@ -533,6 +536,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     }
     if ((record.correctionVersion ?? 0) !== value.version) throw conflict();
     const previous = (record.correctedPayload ?? record.payload) as Bill;
+    if (previous.order.kind === 'Room booking' || previous.roomBooking) throw new ApiError(409, 'Open Room booking to correct this invoice.');
     if (previous.voided) throw new ApiError(409, 'A voided bill cannot be corrected.');
     const refunds = (await RefundModel.find({ billId: value.billId }).session(session).lean()).map(row => row.payload as Refund);
     if (refunds.some(row => row.cancelled)) throw new ApiError(409, 'A cancelled bill cannot be corrected.');
