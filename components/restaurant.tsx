@@ -120,11 +120,11 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   const sampleBillingOrder = connected || !billingOrderId ? undefined : data.orders.find(order => order.id === billingOrderId);
   const readingBill = useRef(false);
   readingBill.current = Boolean(selectedBillId);
-  const historyRequest = useRef<AbortController | null>(null);
+  const historyRequest = useRef<{ id: string } | null>(null);
   const locationKey = pathname + '?' + searchParams.toString();
   const historyLocation = useRef(locationKey);
   historyLocation.current = locationKey;
-  useEffect(() => () => { historyRequest.current?.abort(); }, [locationKey]);
+  useEffect(() => () => { historyRequest.current = null; }, [locationKey]);
   useEffect(() => {
     if (!connected) return;
     const returningToService = previousSlowerRefresh.current && !slowerRefresh;
@@ -347,7 +347,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
 
   function go(next: Page) {
     if (!allowed.includes(next)) return;
-    historyRequest.current?.abort();
+    historyRequest.current = null;
     internalNavigation.current = pathname !== pagePaths[next] || Boolean(billingOrderId);
     startNavigation(() => router.push(pagePaths[next]));
     setDetail(undefined); setDrawer(false); setSearch(false);
@@ -365,7 +365,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   }
   async function refreshWorkspace() {
     if (!connected || mutationLock.current) return;
-    historyRequest.current?.abort();
+    historyRequest.current = null;
     mutationLock.current = true;
     mutationVersion.current += 1;
     setSaving(true);
@@ -435,7 +435,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     if (!activeOrder(order)) return;
     if (atDesk) {
       if (!allowed.includes('Billing desk')) return;
-      historyRequest.current?.abort();
+      historyRequest.current = null;
       internalNavigation.current = pathname !== pagePaths['Billing desk'] || billingOrderId !== order.id;
       router.push(pagePaths['Billing desk'] + '?' + new URLSearchParams({ order: order.id }));
       setBillingLoad(undefined);
@@ -451,7 +451,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   }
   function viewBillId(id: string) {
     if (!connected) return;
-    historyRequest.current?.abort();
+    historyRequest.current = null;
     const stayOnCustomer = page === 'Customers' && detail?.kind === 'guest';
     const stay = stayOnCustomer || ['Bills', 'Reports', 'Payments', 'Activity', 'Overview'].includes(page);
     const query = stay ? new URLSearchParams(searchParams.toString()) : new URLSearchParams();
@@ -467,13 +467,13 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     if (detail?.kind !== 'guest') setDetail(undefined);
   }
   async function openHistoryOrder(id: string) {
-    historyRequest.current?.abort();
-    const controller = new AbortController();
-    historyRequest.current = controller;
+    if (historyRequest.current?.id === id) return;
+    const request = { id };
+    historyRequest.current = request;
     const requestedAt = historyLocation.current;
     try {
-      const result = await workspaceRequest('order?' + new URLSearchParams({ id }), { signal: controller.signal });
-      if (controller.signal.aborted || historyRequest.current !== controller || historyLocation.current !== requestedAt) return;
+      const result = await workspaceRequest('order?' + new URLSearchParams({ id }));
+      if (historyRequest.current !== request || historyLocation.current !== requestedAt) return;
       if (result.order.kind === 'Room guest food') { protectNavigation(() => openOrder(result.order)); return; }
       if (result.billId) { protectNavigation(() => viewBillId(result.billId)); return; }
       if (result.order.kind === 'Room booking') { protectNavigation(() => openOrder(result.order)); return; }
@@ -482,7 +482,11 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
         update(state => ({ ...state, orders: putOrder(state, result.order) }));
         openOrder(result.order, true);
       });
-    } catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Could not open order.'); }
+    } catch (error) {
+      if (historyRequest.current === request && historyLocation.current === requestedAt) setMessage(error instanceof Error ? error.message : 'Could not open order.');
+    } finally {
+      if (historyRequest.current === request) historyRequest.current = null;
+    }
   }
   function selectGuest(guest?: Guest) {
     if (page !== 'Customers') go('Customers');
@@ -946,7 +950,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
         <p className="wide">{customerArchive.archivedAt ? 'The customer will appear in the active list and can be selected for new orders again.' : 'This hides the customer from the active list and new orders. Linked bills and the Google contact stay intact.'}</p>
       </Form>
     </Dialog>}
-    {customerLink && !guestEditor && <Dialog title="Link customer to billed order" description={customerLink.order.id} close={() => { if (!saving) setCustomerLink(undefined); }}>
+    {customerLink && !guestEditor && <Dialog title="Link customer to billed order" description={[customerLink.order.id, customerLink.order.guest].filter(Boolean).join(' · ')} close={() => { if (!saving) setCustomerLink(undefined); }}>
       <p>This adds the visit to the customer’s history. The issued invoice keeps its original details and amounts. Confirm the customer before linking. This link can only be made once.</p>
       <Form label="Link customer" close={() => setCustomerLink(undefined)} onSave={async () => {
         if (!customerLink.guest) return 'Choose an existing customer or add a new one.';

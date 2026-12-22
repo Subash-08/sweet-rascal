@@ -42,6 +42,35 @@ export function parseContactPhone(value: string): string | undefined {
   return value.trim() ? storagePhone(reviewPhone(value, true)) : '';
 }
 
+/** Search accepts fragments and the same formatting as phone entry. */
+export function customerPhonePattern(query: string): string | undefined {
+  const input = query.trim();
+  if (!phoneCharacters.test(input) || !/\d/.test(input)) return;
+  const digits = input.replace(/\D/g, '');
+  const separator = '[\\s().-]*';
+  const formatted = (value: string) => value.split('').join(separator);
+  const international = input.startsWith('+') || digits.startsWith('00');
+  if (!international) {
+    const canonical = parseContactPhone(input);
+    const local = canonical || (digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits);
+    return local === digits ? formatted(digits) : `(?:${formatted(digits)}|${formatted(local)})`;
+  }
+
+  const callingDigits = input.startsWith('+') ? digits : digits.slice(2);
+  if (!callingDigits) return '(?!)';
+  const countryPrefix = `(?:\\+|0${separator}0)${separator}`;
+  const canonical = parseContactPhone('+' + callingDigits);
+  const fullDigits = canonical ? (canonical.startsWith('+') ? canonical.slice(1) : '91' + canonical) : callingDigits;
+  const patterns = [countryPrefix + formatted(callingDigits)];
+  if (fullDigits !== callingDigits) patterns.push(countryPrefix + formatted(fullDigits));
+  if (canonical) patterns.push(formatted(fullDigits) + separator + '$');
+  if (callingDigits.startsWith('91')) {
+    const national = canonical || callingDigits.slice(2);
+    if (national) patterns.push(`(?:0${separator})?${formatted(national)}`);
+  }
+  return `^${separator}(?:${patterns.join('|')})`;
+}
+
 export function displayPhone(value: string) {
   if (!value) return '';
   const reviewed = reviewPhone(value, true);

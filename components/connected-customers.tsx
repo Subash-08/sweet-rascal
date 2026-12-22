@@ -95,13 +95,12 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
   const page = loading && data ? Math.min(requested, data.pageCount || 1) : data?.page ?? requested;
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
     const timer = setTimeout(() => {
-      workspaceRequest(request, { signal: controller.signal })
+      workspaceRequest(request)
         .then((data: CustomerPage) => { if (active) { setLast({ filter, data }); setResult({ key }); } })
-        .catch(error => { if (active && !controller.signal.aborted) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
+        .catch(error => { if (active) setResult({ key, error: customerRequestMessage(error, 'Could not load customers. Please try again.') }); });
     }, delay);
-    return () => { active = false; clearTimeout(timer); controller.abort('Customer search superseded'); };
+    return () => { active = false; clearTimeout(timer); };
   }, [request, filter, delay, key]);
   useEffect(() => () => { openRequest.current += 1; }, []);
   function navigate(nextQuery: string, nextPage: number, replace = false, showArchived = archived, size = pageSize) {
@@ -167,7 +166,7 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
             {archive && <button type="button" className="text-button" onClick={() => archive(guest)} aria-label={(guest.archivedAt ? 'Restore ' : 'Archive ') + contactFullName(guest)}>{guest.archivedAt ? 'Restore' : 'Archive'}</button>}
             </div>
           </li>)}</ul> : <Empty title={trimmed ? 'No matching customers' : archived ? 'No archived customers' : 'No customers yet'}
-            detail={trimmed ? 'Try a different name or mobile number.' : !archived ? 'Add a customer to start your directory.' : undefined} />}
+            detail={trimmed ? 'Try a different name or mobile number. If the guest only appears on a bill, open that order and choose Link customer.' : !archived ? 'Add a customer to start your directory.' : undefined} />}
       </div>
       {data && data.pageCount > 0 && <CustomerPagination data={data} page={page} change={value => navigate(query, value)} />}
     </section>

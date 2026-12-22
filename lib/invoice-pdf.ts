@@ -6,6 +6,7 @@ type InvoiceOutput = 'download' | 'print-both' | 'print-front' | { backCopies: n
 /** Lay out the invoice or guest letter at paper width before rendering the A4 pages. */
 export async function downloadInvoicePdf(source: HTMLElement, billId: string, output: InvoiceOutput = 'download') {
   const roomBooking = source.dataset.invoiceKind === 'room-booking';
+  const invoiceBrand = roomBooking ? source.dataset.invoiceBrand || 'Regent Hill Side Villa and Resort' : 'Sweet Rascal';
   const closingSelector = roomBooking ? '[data-invoice-closing]' : '.sr-invoice-closing';
   const backCopies = typeof output === 'object' ? output.backCopies : 0;
   if (typeof output === 'object' && (!Number.isInteger(backCopies) || backCopies < 1 || backCopies > 100)) {
@@ -46,7 +47,7 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       .pdf-page .sr-invoice-reverse { margin: 0; border: 0; }
       .pdf-page .sr-invoice-print-ref { display: none; }
       .pdf-page[data-invoice-kind="room-booking"] { display: block; width: 710px; height: 980px; min-height: 0; margin: 0 0 20px; padding: 0; border: 0; border-radius: 0; box-shadow: none; font-size: 9pt; line-height: 1.25; overflow: visible; }
-      .pdf-page[data-invoice-kind="room-booking"] header h2 { font-size: 21pt; }
+      .pdf-page[data-invoice-kind="room-booking"] header h2 { font-size: 18pt; }
       .pdf-page[data-invoice-kind="room-booking"] table { min-height: 0; }
       .pdf-page[data-invoice-kind="room-booking"] :is(th, td) { padding: 4px 6px; }
       .pdf-page[data-invoice-kind="room-booking"] [data-invoice-writing-space] td { padding: 0; }
@@ -193,7 +194,7 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       if (!fits()) throw new Error('The reverse side does not fit on one A4 page.');
     }
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
-    pdf.setProperties({ title: backCopies ? 'Sweet Rascal guest letter' : 'Sweet Rascal bill ' + billId });
+    pdf.setProperties({ title: backCopies ? 'Sweet Rascal guest letter' : invoiceBrand + ' bill ' + billId });
     for (const [index, paper] of pages.entries()) {
       if (index) pdf.addPage('a4', 'portrait');
       const canvas = await toCanvas(paper, { pixelRatio: 3, backgroundColor: '#ffffff', fontEmbedCSS, width: 710, height });
@@ -220,6 +221,6 @@ export async function downloadInvoicePdf(source: HTMLElement, billId: string, ou
       printable.src = url;
       document.body.append(printable);
       window.setTimeout(() => { printable.remove(); URL.revokeObjectURL(url); }, 300_000);
-    } else await pdf.save('Sweet-Rascal-' + billId.replace(/[^a-z0-9_-]/gi, '-') + '.pdf', { returnPromise: true });
+    } else await pdf.save(invoiceBrand.replace(/[^a-z0-9_-]+/gi, '-') + '-' + billId.replace(/[^a-z0-9_-]/gi, '-') + '.pdf', { returnPromise: true });
   } finally { frame.remove(); }
 }

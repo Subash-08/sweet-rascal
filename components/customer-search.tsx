@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { contactFullName, type Guest } from '../lib/demo';
+import { customerPhonePattern } from '../lib/phone';
 import { workspaceRequest } from '../lib/workspace-client';
 
 export function CustomerSearch({ guests, connected, selected, onSelect, emptyMessage = 'No matches. Enter guest details below or add a customer.' }: {
@@ -20,20 +21,23 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
   const previewGuests = connected ? undefined : guests;
   useEffect(() => {
     let activeRequest = true;
-    const controller = new AbortController();
     setItems([]); setError(''); setActive(-1);
     if (text.length < 2) { setLoading(false); return; }
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const result = connected ? await workspaceRequest('customers?picker=1&q=' + encodeURIComponent(text), { signal: controller.signal }) :
-          { items: (previewGuests ?? []).filter(guest => contactFullName(guest).toLowerCase().startsWith(text.toLowerCase()) || guest.phone.startsWith(text)).slice(0, 10) };
+        const pattern = connected ? undefined : customerPhonePattern(text);
+        const phone = pattern && new RegExp(pattern);
+        const result = connected ? await workspaceRequest('customers?picker=1&q=' + encodeURIComponent(text)) :
+          { items: (previewGuests ?? []).filter(guest => phone
+            ? [guest, ...guest.companions].some(contact => phone.test(contact.phone) || phone.test(contact.phoneOriginal ?? ''))
+            : contactFullName(guest).toLowerCase().includes(text.toLowerCase())).slice(0, 10) };
         if (activeRequest) setItems(result.items);
       } catch (error) {
-        if (activeRequest && !controller.signal.aborted) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
+        if (activeRequest) setError(error instanceof Error ? error.message : 'Search failed. Try again.');
       } finally { if (activeRequest) setLoading(false); }
     }, connected ? 120 : 0);
-    return () => { activeRequest = false; clearTimeout(timer); controller.abort('Customer search superseded'); };
+    return () => { activeRequest = false; clearTimeout(timer); };
   }, [text, connected, previewGuests]);
   function choose(guest: Guest) {
     onSelect(guest); setOpen(false); setQuery('');

@@ -3,9 +3,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
 import { ApiError, applicationOrigin, checkOrigin, checkPassword, currentUser, hashPassword, requireUser, sessionCookie, sessionLifetime, tokenHash } from '../../../../lib/server/auth';
 import { connectDatabase, databaseConfigured } from '../../../../lib/server/database';
-import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureIndexes } from '../../../../lib/server/models';
+import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureCustomerDirectoryIndex, ensureIndexes } from '../../../../lib/server/models';
 import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
-import { parseContactPhone, phoneCharacters } from '../../../../lib/phone';
+import { customerPhonePattern, parseContactPhone } from '../../../../lib/phone';
 import { contactFullName, customerPageSizes, defaultCustomerPageSize, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog, transaction } from '../../../../lib/server/operations';
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
@@ -25,16 +25,13 @@ const cookieOptions = () => ({ httpOnly: true, secure: applicationOrigin().start
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function customerSearch(query: string) {
-  const byPhone = phoneCharacters.test(query) && /\d/.test(query);
-  const sortKey: 'phone' | 'nameKey' = byPhone ? 'phone' : 'nameKey';
-  const digits = query.replace(/\D/g, '');
-  const international = query.startsWith('+') || digits.startsWith('00');
-  const callingDigits = query.startsWith('+') ? digits : international ? digits.slice(2) : digits;
-  const phonePrefix = international ? (callingDigits.startsWith('91') ? callingDigits.slice(2) : '+' + callingDigits)
-    : parseContactPhone(query) ?? digits;
-  const filter = query ? byPhone
-    ? { phone: { $regex: phonePrefix ? '^' + escapeRegex(phonePrefix) : '(?!)' } }
-    : { nameKey: { $regex: '^' + escapeRegex(query.toLocaleLowerCase('en-IN')) } } : {};
+  const phonePattern = customerPhonePattern(query);
+  const sortKey: 'phone' | 'nameKey' = phonePattern ? 'phone' : 'nameKey';
+  const filter = query ? phonePattern
+    ? { $or: ['phone', 'phoneOriginal', 'companions.phone', 'companions.phoneOriginal'].map(field => ({ [field]: { $regex: phonePattern } })) }
+    : { $or: ['nameKey', 'name', 'middleName', 'surname'].map(field => ({
+      [field]: { $regex: '(?:^|[^\\p{L}\\p{N}])' + query.split(/\s+/).map(escapeRegex).join('\\s+'), $options: 'i' },
+    })) } : {};
   return { sortKey, filter };
 }
 function failure(error: unknown) {
@@ -166,8 +163,10 @@ export async function GET(request: NextRequest, context: Context) {
         }
         const wantedSize = Number(request.nextUrl.searchParams.get('pageSize'));
         const pageSize = customerPageSizes.includes(wantedSize) ? wantedSize : defaultCustomerPageSize;
+        if (!query) await ensureCustomerDirectoryIndex();
+        const directorySort = query ? { [sortKey]: 1 as const, _id: 1 as const } : { createdAt: -1 as const, _id: -1 as const };
         const count = CustomerModel.countDocuments(filter);
-        const readPage = (page: number) => CustomerModel.find(filter).select(fields).sort({ [sortKey]: 1, _id: 1 })
+        const readPage = (page: number) => CustomerModel.find(filter).select(fields).sort(directorySort)
           .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean().exec();
         const [total, firstPage] = await Promise.all([count.maxTimeMS(5000).exec(), requested === 1 ? readPage(1) : undefined]);
         const pageCount = Math.ceil(total / pageSize);

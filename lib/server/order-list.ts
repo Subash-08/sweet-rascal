@@ -9,7 +9,7 @@ const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$
 
 export async function orderList(params: URLSearchParams, user: WorkspaceUser) {
   const status = params.get('status') || 'All orders';
-  const sort = params.get('sort') || 'oldest';
+  const sort = params.get('sort') || 'newest';
   const q = (params.get('q') || '').trim();
   const requested = Number(params.get('page') || 1);
   const pageSize = Number(params.get('pageSize') || 20);

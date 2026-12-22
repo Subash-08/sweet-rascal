@@ -266,7 +266,6 @@ export function OrderEditor({
     ...(!parcel && !order.covers ? ['guest count'] : []),
     ...(!parcel && !upcoming && !order.seatedAt ? ['seating time'] : []),
     ...(order.guestDetails !== 'Skipped' && !order.guest.trim() ? ['guest name'] : []),
-    ...(order.guestDetails !== 'Skipped' && !guestPhone.trim() ? ['phone number'] : []),
   ];
   const showVisitReminder = itemCount > 0 && !order.guestLeftAt && missingVisitDetails.length > 0;
 
@@ -337,7 +336,7 @@ export function OrderEditor({
           <Field label="Guest name"><input value={order.guest} onChange={event => changeGuest({
             guest: event.target.value, guestId: '', guestPhone, guestDetails: 'Pending',
           })} /></Field>
-          <Field label="Guest phone"><input type="tel" value={guestPhone} onChange={event => patch({
+          <Field label="Guest phone (optional)"><input type="tel" value={guestPhone} onChange={event => patch({
             guestPhone: event.target.value, guestDetails: 'Pending',
           })} /></Field>
           <Field label="Details status"><select value={order.guestDetails ?? 'Pending'}

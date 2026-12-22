@@ -173,30 +173,38 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
     ];
   } else {
     const range = { $gte: value.from, $lte: value.to };
+    const bookingPaymentField = (id: string, field: 'kind' | 'at') => ({
+      $arrayElemAt: [{ $map: {
+        input: { $filter: { input: { $ifNull: ['$payload.roomBooking.payments', []] }, as: 'bookingPayment', cond: { $eq: ['$$bookingPayment.id', id] } } },
+        as: 'bookingPayment', in: '$$bookingPayment.' + field,
+      } }, 0],
+    });
     const paymentType = (id: string, amount: string) => ({
       $cond: [{ $eq: ['$payload.kind', 'Room booking'] }, {
         $switch: { branches: [
           { case: { $lt: [amount, 0] }, then: 'Return' },
-          { case: { $eq: [{ $arrayElemAt: [{ $map: {
-            input: { $filter: { input: { $ifNull: ['$payload.roomBooking.payments', []] }, as: 'bookingPayment', cond: { $eq: ['$$bookingPayment.id', id] } } },
-            as: 'bookingPayment', in: '$$bookingPayment.kind',
-          } }, 0] }, 'advance'] }, then: 'Advance' },
+          { case: { $eq: [bookingPaymentField(id, 'kind'), 'advance'] }, then: 'Advance' },
         ], default: 'Room payment' },
       }, 'Payment'],
     });
     pipeline = [
       { $match: { $or: [{ 'payload.payments.date': range }, { 'payload.advance.date': range }, { 'payload.paymentReversals.date': range }, { 'payload.paymentReversals.payment.date': range }] } },
       { $set: { _payments: { $concatArrays: [
-        { $cond: [{ $gt: ['$payload.advance.amount', 0] }, [{ amount: '$payload.advance.amount', method: '$payload.advance.method', date: '$payload.advance.date', type: 'Advance' }], []] },
-        { $map: { input: { $ifNull: ['$payload.payments', []] }, as: 'payment', in: { amount: '$$payment.amount', method: '$$payment.method', date: '$$payment.date', type: paymentType('$$payment.id', '$$payment.amount') } } },
-        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', type: paymentType('$$entry.id', '$$entry.payment.amount') } } },
-        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: { $multiply: ['$$entry.payment.amount', -1] }, method: '$$entry.payment.method', date: '$$entry.date', type: 'Reversal', reason: '$$entry.reason' } } },
+        { $cond: [{ $gt: ['$payload.advance.amount', 0] }, [{ amount: '$payload.advance.amount', method: '$payload.advance.method', date: '$payload.advance.date', at: '$payload.advance.at', type: 'Advance' }], []] },
+        { $map: { input: { $ifNull: ['$payload.payments', []] }, as: 'payment', in: { id: '$$payment.id', amount: '$$payment.amount', method: '$$payment.method', date: '$$payment.date', at: '$$payment.at', type: paymentType('$$payment.id', '$$payment.amount') } } },
+        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { id: '$$entry.id', amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', at: '$$entry.payment.at', type: paymentType('$$entry.id', '$$entry.payment.amount') } } },
+        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: { $multiply: ['$$entry.payment.amount', -1] }, method: '$$entry.payment.method', date: '$$entry.date', at: '$$entry.at', type: 'Reversal', reason: '$$entry.reason' } } },
       ] } } },
       { $unwind: { path: '$_payments', includeArrayIndex: '_paymentIndex' } },
       { $match: { '_payments.date': range, ...(value.method !== 'all' ? { '_payments.method': value.method } : {}) } },
       { $lookup: { from: InvoiceModel.collection.name, localField: '_id', foreignField: 'orderId', pipeline: [{ $project: { _id: 1 } }], as: '_invoice' } },
       { $project: { _id: 0, id: { $concat: ['$_id', '-', { $toString: '$_paymentIndex' }] }, orderId: '$_id', billId: { $arrayElemAt: ['$_invoice._id', 0] },
-        date: '$_payments.date', guest: { $ifNull: ['$payload.guest', ''] }, kind: { $ifNull: ['$payload.kind', 'Dine-in'] },
+        date: '$_payments.date',
+        at: { $ifNull: ['$_payments.at', { $cond: [
+          { $and: [{ $eq: ['$payload.kind', 'Room booking'] }, { $ne: [{ $ifNull: ['$_payments.id', null] }, null] }] },
+          bookingPaymentField('$_payments.id', 'at'), '$$REMOVE',
+        ] }] },
+        guest: { $ifNull: ['$payload.guest', ''] }, kind: { $ifNull: ['$payload.kind', 'Dine-in'] },
         amount: '$_payments.amount', method: '$_payments.method', paymentType: '$_payments.type', reason: '$_payments.reason' } },
     ];
   }
@@ -204,14 +212,18 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
     if (value.service !== 'all') pipeline.push({ $match: { kind: value.service } });
     if (value.q) pipeline.push({ $match: { $or: ['id', 'billId', 'orderId', 'guest', 'actor', 'action', 'detail', 'reason'].map(field => ({ [field]: { $regex: escapeRegex(value.q), $options: 'i' } })) } });
   }
-  const key = value.sort.startsWith('amount') ? { $ifNull: ['$total', { $ifNull: ['$amount', 0] }] } : value.sort === 'guest' ? { $toLower: '$guest' } : { $ifNull: ['$at', '$date'] };
+  const key = value.sort.startsWith('amount') ? { $ifNull: ['$total', { $ifNull: ['$amount', 0] }] } : value.sort === 'guest' ? { $toLower: '$guest' }
+    : value.resource === 'payments' ? { $concat: ['$date', '|', {
+      $dateToString: { date: { $convert: { input: '$at', to: 'date', onError: null, onNull: null } }, onNull: '', format: '%Y-%m-%dT%H:%M:%S.%LZ' },
+    }] } : { $ifNull: ['$at', '$date'] };
   pipeline.push({ $set: { _key: key } });
   return pipeline;
 }
 function modelFor(resource: HistoryResource) {
   return resource === 'bills' || resource === 'sales' ? InvoiceModel : resource === 'refunds' ? RefundModel : OrderModel;
 }
-const fingerprint = (value: Filters) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 22);
+const fingerprint = (value: Filters) => createHash('sha256').update(JSON.stringify(value))
+  .update(value.resource === 'payments' && (value.sort === 'newest' || value.sort === 'oldest') ? ':payment-time' : '').digest('base64url').slice(0, 22);
 function encode(row: CursorRow, value: Filters) { return Buffer.from(JSON.stringify({ key: row._key, id: row.id, filter: fingerprint(value) })).toString('base64url'); }
 function seek(params: URLSearchParams, value: Filters) {
   const token = params.get('after') || params.get('before');

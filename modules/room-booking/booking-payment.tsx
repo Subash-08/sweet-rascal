@@ -9,15 +9,22 @@ import styles from './room-booking.module.css';
 export type PaymentTarget = 'advance' | 'room' | 'refund';
 export type SavePayment = (amount: number, method: 'Cash' | 'UPI', reason: string) => void;
 
-export function BookingPaymentFields({ target, due, save, close }: {
+export function BookingPaymentFields({ target, due, save, close, method: controlledMethod, onMethodChange }: {
   target: PaymentTarget;
   due: number;
   save: SavePayment;
   close?: () => void;
+  method?: 'Cash' | 'UPI';
+  onMethodChange?: (method: 'Cash' | 'UPI') => void;
 }) {
   const { busy, retry } = useContext(BookingSaveContext);
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<'Cash' | 'UPI'>('UPI');
+  const [localMethod, setLocalMethod] = useState<'Cash' | 'UPI'>('UPI');
+  const method = controlledMethod ?? localMethod;
+  function setMethod(value: 'Cash' | 'UPI') {
+    setLocalMethod(value);
+    onMethodChange?.(value);
+  }
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const entered = amount ? amountInput(amount) : due;

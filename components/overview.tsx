@@ -45,7 +45,8 @@ export function BillList({ bills, view, compact = false, refunds = [] }: { bills
   const [service, setService] = useState('All services');
   const billStatus = (bill: Bill) => bill.voided ? 'Voided' : refunds.some(refund => refund.billId === bill.id && refund.cancelled) ? 'Cancelled' :
     refundTotal(refunds, bill.id) > 0 ? refundTotal(refunds, bill.id) >= payable(bill.order, bill.taxRate) ? 'Refunded' : 'Part refunded' : 'Paid';
-  const visible = bills.filter(bill => (status === 'All status' || billStatus(bill) === status) && (service === 'All services' || service === (bill.order.kind ?? 'Dine-in')));
+  const visible = bills.filter(bill => (status === 'All status' || billStatus(bill) === status) && (service === 'All services' || service === (bill.order.kind ?? 'Dine-in')))
+    .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time) || b.id.localeCompare(a.id));
   return <DataTable rows={visible} pageSize={compact ? 4 : 8} search={compact ? undefined : bill => bill.id + ' ' + guestLabel(bill.order)}
     openRow={bill => () => view(bill)}
     mobileCard={bill => <TicketCard reference={bill.id} guest={guestLabel(bill.order)} context={shortDate(bill.date) + ' · ' + bill.time + ' · ' + (bill.order.kind ?? 'Dine-in')}

@@ -20,7 +20,12 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
   const live = data.orders.filter(visit => visit.kind !== 'Room booking' && ['Open', 'Upcoming', 'Draft'].includes(visit.status));
   const ready = live.filter(visit => visit.kind === 'Room guest food' && visit.items.length > 0 || visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0);
   const issued = data.orders.filter(visit => visit.kind !== 'Room booking' && visit.status === 'Billed' && settled(visit));
-  const rows = tab === 'Waiting for bill' ? ready : tab === 'Open orders' ? live : issued;
+  const rows = (tab === 'Waiting for bill' ? ready : tab === 'Open orders' ? live : issued)
+    .slice().sort((a, b) => {
+      const aBill = tab === 'Issued bills' ? settled(a) : undefined;
+      const bBill = tab === 'Issued bills' ? settled(b) : undefined;
+      return ((bBill?.date ?? b.date) + (bBill?.time ?? b.time)).localeCompare((aBill?.date ?? a.date) + (aBill?.time ?? a.time)) || b.id.localeCompare(a.id);
+    });
   function ticketStatus(visit: Visit, bill?: Bill) {
     if (bill?.voided) return <Badge tone="red">Voided</Badge>;
     if (bill && cancelledBills.has(bill.id)) return <Badge tone="red">Cancelled</Badge>;

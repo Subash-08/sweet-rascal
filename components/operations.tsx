@@ -84,13 +84,14 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
   const billingQueue = (order: Visit) => order.readyForBilling && order.status !== 'Billed' && order.status !== 'Cancelled';
   const billsByOrder = new Map(data.bills.map(item => [item.order.id, item]));
   const cancelledBills = new Set(data.refunds?.filter(refund => refund.cancelled).map(refund => refund.billId));
-  const hasGuest = (order: Visit) => order.guestId || order.guest?.trim() || order.guestPhone?.trim();
   const canLink = (order: Visit, bill?: Bill) => onLinkCustomer && bill && !bill.voided && order.status === 'Billed' &&
-    !hasGuest(order) && !hasGuest(bill.order) && !cancelledBills.has(bill.id);
+    !order.guestId && !bill.order.guestId && !cancelledBills.has(bill.id);
   const linkAction = (order: Visit, bill?: Bill) => canLink(order, bill) && <button type="button" className="text-button" onClick={() => onLinkCustomer?.(order)}>Link customer</button>;
-  const rows = data.orders.filter(order => order.kind !== 'Room booking').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time) || a.id.localeCompare(b.id)).filter(order => remoteControls || status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)));
+  const orders = data.orders.filter(order => order.kind !== 'Room booking');
+  const rows = remoteControls ? orders : orders.filter(order => status === 'All orders' || order.status === status || (status === 'Waiting for bill' && billingQueue(order)))
+    .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time) || b.id.localeCompare(a.id));
   return <><Title title="Orders" subtitle={historyLimited ? 'Search orders and follow service and billing progress.' : 'Resume drafts and track dine-in, parcel and billing progress.'} action={<button className="btn primary" onClick={start}><Plus size={17} /> New order</button>} />
-    <DataTable rows={remoteControls ? data.orders.filter(order => order.kind !== 'Room booking') : rows} pageSize={remoteControls ? 50 : 20} disableSorting={Boolean(remoteControls)} empty={remoteLoading ? 'Loading orders…' : 'No orders match these filters.'} search={remoteControls ? undefined : order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
+    <DataTable rows={rows} pageSize={remoteControls ? 50 : 20} disableSorting={Boolean(remoteControls)} empty={remoteLoading ? 'Loading orders…' : 'No orders match these filters.'} search={remoteControls ? undefined : order => [order.id, guestLabel(order), order.kind ?? 'Dine-in', order.source, tableName(data, order.table), billsByOrder.get(order.id)?.id].join(' ')} placeholder="Search orders…"
       openRow={order => { const linked = billsByOrder.get(order.id); return linked ? () => bill(linked) : order.status !== 'Cancelled' && order.status !== 'Billed' ? () => open(order) : undefined; }}
       mobileCard={order => {
         const linked = billsByOrder.get(order.id);
@@ -146,6 +147,7 @@ export function Orders({ data, open, start, bill, historyLimited = false, onLink
 
 const contactDateFormat = new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'long', year: 'numeric' });
 const datedSurname = /^(SR Guest|RHS) \d{1,2} [A-Za-z]+ \d{4}$/;
+type SurnamePreset = 'SR Guest' | 'RHS';
 
 function surnameValue(form: FormData, field: string, previous?: string | null) {
   const choice = fieldValue(form, field);
@@ -156,8 +158,8 @@ function surnameValue(form: FormData, field: string, previous?: string | null) {
   return previous && datedSurname.exec(previous)?.[1] === choice ? previous : choice + ' ' + contactDateFormat.format(new Date());
 }
 
-function SurnameFields({ field, surname, newContact }: { field: string; surname?: string | null; newContact: boolean }) {
-  const initial = datedSurname.exec(surname ?? '')?.[1] ?? (newContact ? 'SR Guest' : 'custom');
+function SurnameFields({ field, surname, newContact, defaultSurname = 'SR Guest' }: { field: string; surname?: string | null; newContact: boolean; defaultSurname?: SurnamePreset }) {
+  const initial = datedSurname.exec(surname ?? '')?.[1] ?? (newContact ? defaultSurname : 'custom');
   const [choice, setChoice] = useState(initial);
   const date = contactDateFormat.format(new Date());
   return <>
@@ -172,7 +174,7 @@ function SurnameFields({ field, surname, newContact }: { field: string; surname?
   </>;
 }
 
-export function GuestEditor({ guest, guests, role, sync, save, close, preview = false }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean }) {
+export function GuestEditor({ guest, guests, role, sync, save, close, preview = false, defaultSurname }: { guest?: Guest; guests: Guest[]; role: Role; sync: boolean; save: (guest: Guest) => void | Promise<string | void>; close: () => void; preview?: boolean; defaultSurname?: SurnamePreset }) {
   const [companions, setCompanions] = useState(guest?.companions ?? []);
   const [dictating, setDictating] = useState(false);
   const [closeChoice, setCloseChoice] = useState<'confirm' | 'save'>();
@@ -235,7 +237,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
   }}>
     <Field label="First name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
     <Field label="Middle name (optional)"><input name="middleName" autoComplete="additional-name" maxLength={120} defaultValue={guest?.middleName ?? ''} /></Field>
-    <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} />
+    <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} defaultSurname={defaultSurname} />
     <Field label="Phone number"><input name="phone" type="tel" autoComplete="tel" maxLength={64} placeholder="e.g. +91 98765 43210" defaultValue={guest?.phone} required={!guest || Boolean(guest.phone)} aria-describedby="customer-phone-format" /></Field>
     <p className="hint wide" id="customer-phone-format">For numbers outside India, include the country code with +.</p>
     <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />

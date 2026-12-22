@@ -4,8 +4,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ClientSession } from 'mongoose';
 import { z } from 'zod';
 import { bookingSampleData } from '../../modules/room-booking/booking-data';
-import { bookingTotals, localNow, roomAvailable } from '../../modules/room-booking/booking-calculations';
+import { bookingTotals, checkInDateWarning, isPastUnbilledStay, localNow, roomAvailable } from '../../modules/room-booking/booking-calculations';
 import type { Booking, Room } from '../../modules/room-booking/booking-types';
+import { roomBookingInvoiceBusiness } from '../../modules/room-booking/invoice-business';
 import { emptyVisit, serviceDay, type Business } from '../demo';
 import { parseContactPhone } from '../phone';
 import { canManageBilling } from '../staff-access';
@@ -35,6 +36,8 @@ const activityInput = z.object({ id: key, at: instant, text: z.string().trim().m
 const bookingFields = z.object({
   id: key, guest: z.object({ id: key.or(z.literal('')), name: z.string().trim().min(1).max(120),
     phone: z.string().trim().max(64), email: z.string().email().max(254).optional().or(z.literal('')) }).strict(),
+  guestCount: z.number().int().min(1).max(99).optional(),
+  guestAddress: z.string().trim().max(500).optional(),
   roomId: key, roomName: z.string().trim().min(1).max(120), rate: money,
   checkIn: localDate, checkOut: localDate, actualIn: localDate.optional(), actualOut: localDate.optional(),
   status: z.enum(['Confirmed', 'Checked in', 'Checked out', 'Cancelled', 'No-show']),
@@ -48,9 +51,9 @@ const bookingInput = bookingFields.extend({
 });
 const command = z.object({
   requestId: z.string().uuid(), expectedRevision: revision.optional(),
-  room: roomInput.optional(), booking: bookingInput.optional(), issue: z.boolean().optional(), marked: z.boolean().optional(),
+  room: roomInput.optional(), booking: bookingInput.optional(), issue: z.boolean().optional(), marked: z.boolean().optional(), pastStay: z.literal(true).optional(),
 }).strict().refine(value => Boolean(value.room) !== Boolean(value.booking) && (!value.room || !value.issue && value.marked === undefined)
-  && (value.marked === undefined || value.issue === true), 'Choose one room or booking operation.');
+  && (!value.pastStay || Boolean(value.booking)) && (value.marked === undefined || value.issue === true), 'Choose one room or booking operation.');
 
 type SavedBooking = Omit<Booking, 'invoice'> & { revision: number; invoice?: NonNullable<Booking['invoice']> & { business?: z.infer<typeof invoiceBusiness> } };
 type SavedRoom = Room & { revision: number };
@@ -132,7 +135,7 @@ function checkRevision(old: { revision: number } | undefined, expected?: number)
   if (old ? old.revision !== expected : expected !== undefined) fail('This record changed. Refresh and try again.');
 }
 
-function validatePayments(next: SavedBooking, old: SavedBooking | undefined, user: WorkspaceUser, now: string) {
+function validatePayments(next: SavedBooking, old: SavedBooking | undefined, user: WorkspaceUser, now: string, pastStay = false) {
   if (old && old.payments.some((payment, index) => next.payments[index]?.id !== payment.id)) fail('Saved payment history must remain in its original order.');
   if (!unique(next.payments)) fail('Payment IDs must be unique.');
   const previous = new Map(old?.payments.map(payment => [payment.id, payment]));
@@ -154,7 +157,7 @@ function validatePayments(next: SavedBooking, old: SavedBooking | undefined, use
     if (entry.amount < 0) {
       requireManage(user);
       if (!entry.reason || -entry.amount > paid) fail('Enter a return reason and an amount up to the collected balance.');
-    } else if (entry.kind !== (old?.status === 'Checked in' || old?.status === 'Checked out' ? 'room' : 'advance')) {
+    } else if (entry.kind !== (pastStay || old?.status === 'Checked in' || old?.status === 'Checked out' ? 'room' : 'advance')) {
       fail('Choose the payment type appropriate for the current stay.');
     }
     if (entry.amount > 0 && paid + entry.amount > bookingTotals(next).total) fail('Enter a payment up to the remaining balance.');
@@ -172,16 +175,16 @@ async function saveProjection(next: SavedBooking, old: SavedBooking | undefined,
   const previousOrder = await OrderModel.findById(orderId).session(session).lean();
   const paymentReversals = next.payments.filter(payment => payment.reversed).map(payment => {
     const existing = previousOrder?.payload?.paymentReversals?.find((entry: { id: string }) => entry.id === payment.id);
-    return existing ?? { id: payment.id, payment: { amount: payment.amount, method: payment.method, date: dateOf(payment.at) },
+    return existing ?? { id: payment.id, payment: { amount: payment.amount, method: payment.method, date: dateOf(payment.at), at: payment.at },
       date: serviceDay(), at: now, reason: payment.reason, actor: user.name };
   });
   const payments = next.payments.filter(payment => !payment.reversed && payment.amount > 0).map(payment => ({
-    id: payment.id, amount: payment.amount, method: payment.method, date: dateOf(payment.at),
+    id: payment.id, amount: payment.amount, method: payment.method, date: dateOf(payment.at), at: payment.at,
   }));
   const { invoice, ...record } = next;
   const order = { ...emptyVisit(user.role), assigned: previousOrder?.payload?.assigned ?? user.role, staffId: previousOrder?.payload?.staffId ?? user.id, id: orderId, kind: 'Room booking', roomLabel: next.roomName,
     roomBooking: clean(record), guestId: next.guest.id, guest: next.guest.name, guestPhone: next.guest.phone,
-    date: next.checkIn.slice(0, 10), time: next.checkIn.slice(11), covers: 1, session: 'Accommodation',
+    date: next.checkIn.slice(0, 10), time: next.checkIn.slice(11), covers: next.guestCount ?? 1, session: 'Accommodation',
     status: invoice ? 'Billed' : active(next) ? 'Upcoming' : 'Cancelled', taxRate: 2.5, roundToRupee: true,
     items: [{ id: 'accommodation', name: next.roomName + ' accommodation', price: amounts.base, quantity: 1 }],
     payments, paymentReversals, revision: next.revision, updatedAt: now,
@@ -231,7 +234,7 @@ async function saveProjection(next: SavedBooking, old: SavedBooking | undefined,
   const previousBill = existing?.correctedPayload ?? existing?.payload;
   const bill = { id: invoice.id, date: previousBill?.date ?? serviceDay(), time: previousBill?.time ?? localNow().slice(11),
     order: { ...order, payments: billPayments }, kind: 'Room booking', roomBooking: clean({ ...next, invoice: { ...invoice, markedForReview: false } }), payments: billPayments,
-    business: previousBill?.business ?? { ...settings, taxRate: 2.5 }, taxRate: 2.5,
+    business: previousBill?.business ?? { ...settings, ...(invoice.business ?? roomBookingInvoiceBusiness(settings)), taxRate: 2.5 }, taxRate: 2.5,
     gstReview: invoice.markedForReview ? { at: now, by: user.name, reason: 'Marked for review' } : null,
     correctionVersion: invoice.version - 1,
     returnedAtCorrection: refunds.reduce((sum, row) => sum + row.payload.salesAmount, 0),
@@ -244,6 +247,7 @@ async function saveProjection(next: SavedBooking, old: SavedBooking | undefined,
 
 export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
   const request = command.parse(input);
+  if (request.pastStay && user.role !== 'Owner') throw new ApiError(403, 'Owner access is required to bill a past stay.');
   const suppliedRevision = request.room?.revision ?? request.booking?.revision;
   if (suppliedRevision !== undefined && suppliedRevision !== request.expectedRevision) fail('The submitted revision does not match the expected revision.');
   const signature = createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -288,29 +292,35 @@ export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
       const room = availableRooms.find(item => item.id === next.roomId);
       if (!room) throw new ApiError(400, 'Choose an existing room.');
       if (next.checkIn >= next.checkOut) fail('Choose a valid stay.');
+      const pastStay = request.pastStay === true;
+      if (pastStay && (!old || !isPastUnbilledStay(old) || next.roomId !== old.roomId
+        || next.checkIn !== old.checkIn || next.checkOut !== old.checkOut
+        || next.actualIn || next.actualOut || next.status !== (request.issue ? 'Checked out' : 'Confirmed'))) {
+        fail('Past-stay billing requires a confirmed, unbilled booking whose scheduled check-out has passed. Use the saved room and stay dates.');
+      }
       const transitions: Record<Booking['status'], Booking['status'][]> = {
         Confirmed: ['Confirmed', 'Checked in', 'Cancelled', 'No-show'],
         'Checked in': ['Checked in', 'Checked out', 'Cancelled'],
         'Checked out': ['Checked out'], Cancelled: ['Cancelled'], 'No-show': ['No-show'],
       };
-      if (!old ? next.status !== 'Confirmed' || request.issue : !transitions[old.status].includes(next.status) && !(request.issue && old.status === 'Checked in')) fail('Invalid booking status transition.');
+      if (!old ? next.status !== 'Confirmed' || request.issue : !pastStay && !transitions[old.status].includes(next.status) && !(request.issue && old.status === 'Checked in')) fail('Invalid booking status transition.');
       if (old && !active(old) && !old.invoice) fail('This reservation is closed.');
       if (request.issue) {
-        if (!old || !['Checked in', 'Checked out'].includes(old.status)) fail('Check the guest in before issuing.');
+        if (!old || !pastStay && !['Checked in', 'Checked out'].includes(old.status)) fail('Check the guest in before issuing.');
         next.status = 'Checked out';
       } else if (next.status === 'Checked out') fail('Issue a bill to check out.');
       if (old?.actualIn) next.actualIn = old.actualIn;
       else if (next.status === 'Checked in') {
         if (room.housekeeping !== 'Ready') fail('The room must be ready before check-in.');
         next.actualIn = localNow();
-        if (next.actualIn.slice(0, 10) < next.checkIn.slice(0, 10)) fail('Update the arrival date before checking in early.');
-        if (next.actualIn >= next.checkOut) fail('Extend the stay before checking in.');
+        const dateWarning = checkInDateWarning(next, next.actualIn);
+        if (dateWarning) fail(dateWarning);
       } else if (next.actualIn) fail('Check in the guest first.');
-      if (next.status === 'Checked out') next.actualOut = old?.actualOut ?? localNow();
+      if (next.status === 'Checked out') next.actualOut = pastStay || old?.invoice ? old?.actualOut : localNow();
       else if (next.actualOut) fail('Check out the guest first.');
       if (next.actualIn && next.actualOut && next.actualOut < next.actualIn) fail('Check-out cannot precede check-in.');
       if (old?.actualIn && (next.roomId !== old.roomId || next.checkIn !== old.checkIn)) fail('The room and arrival cannot change after check-in.');
-      if (active(next)) {
+      if (active(next) && !pastStay) {
         const candidates = await AccommodationBookingModel.find({ _id: { $ne: next.id }, 'payload.roomId': next.roomId, 'payload.status': { $in: ['Confirmed', 'Checked in'] } }).session(session).lean();
         if (next.status === 'Checked in' && candidates.some(candidate => candidate.payload.status === 'Checked in') || !roomAvailable(room, candidates.map(candidate => candidate.payload), next.checkIn, next.checkOut)) fail('This room is unavailable for the selected dates.');
       }
@@ -342,21 +352,22 @@ export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
       if (next.status === 'Cancelled' || next.status === 'No-show') {
         if (!submittedReason) fail('Enter a cancellation reason.');
       }
-      validatePayments(next, old, user, now);
+      validatePayments(next, old, user, now, pastStay);
       const current = bookingTotals(next);
       if ((next.status === 'Cancelled' || next.status === 'No-show') && current.paid !== 0) fail('Return the collected payments before closing.');
       if (current.balance < 0 && current.paid > (old ? bookingTotals(old).paid : 0)) fail('Recorded payments exceed the total.');
       if (request.issue && (current.balance !== 0 || current.needsReview)) fail('Review the stay charges and settle the full balance before issuing.');
       if (next.checkOut !== old?.checkOut && old?.extraReviewed && next.extraReviewed && !submittedReason) fail('Review the revised checkout time.');
       next.events = [...(old?.events ?? []), { id: randomUUID(), at: now,
-        text: request.issue ? old?.invoice ? 'Room booking bill corrected' : 'Room booking bill issued'
+        text: request.issue ? pastStay ? 'Past stay bill issued' : old?.invoice ? 'Room booking bill corrected' : 'Room booking bill issued'
           : !old ? 'Booking confirmed' : next.status !== old.status ? next.status
             : next.payments.length > old.payments.length ? next.payments.slice(old.payments.length).some(payment => payment.amount < 0) ? 'Room payment returned' : 'Room payment recorded'
               : next.payments.some((payment, index) => payment.reversed && !old.payments[index]?.reversed) ? 'Room payment reversed'
                 : adjusted ? 'Room price adjusted' : 'Booking updated',
         ...(submittedReason ? { reason: submittedReason } : !old && adjusted ? { reason: 'Rate changed from room default by ' + user.name } : {}) }];
       if (request.issue) {
-        if (!old?.invoice && process.env.MONGODB_DB?.trim() !== 'sweet_rascal_demo' && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(settings.gstin)) fail('Save a valid GSTIN before issuing a taxable bill.');
+        const issuer = invoiceBusiness.parse(old?.invoice?.business ?? roomBookingInvoiceBusiness(settings));
+        if (!old?.invoice && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(issuer.gstin)) fail('Save a valid GSTIN before issuing a taxable bill.');
         let id = old?.invoice?.id;
         if (!id) {
           const today = serviceDay();
@@ -367,8 +378,8 @@ export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
           id = 'SR' + series + '/' + String(sequence!.value).padStart(6, '0');
         }
         next.invoice = { id, issuedAt: old?.invoice?.issuedAt ?? now, version: (old?.invoice?.version ?? 0) + 1,
-          markedForReview: user.role === 'Owner' ? request.marked ?? false : old?.invoice?.markedForReview ?? next.payments.some(payment => payment.method === 'UPI' && payment.amount > 0 && !payment.reversed), booking: clean(next),
-          business: old?.invoice?.business ?? invoiceBusiness.parse({ name: settings.name, address: settings.address, phone: settings.phone, gstin: settings.gstin, footer: settings.footer }) };
+          markedForReview: (user.role === 'Owner' ? request.marked : undefined) ?? old?.invoice?.markedForReview ?? next.payments.some(payment => payment.method === 'UPI' && payment.amount > 0 && !payment.reversed), booking: clean(next),
+          business: issuer };
       }
       await AccommodationBookingModel.updateOne({ _id: next.id }, { $set: { payload: clean(next), revision: next.revision } }, { upsert: true, session });
       await saveProjection(next, old, user, settings, session, request.requestId);

@@ -51,6 +51,13 @@
 .primary:hover:not(:disabled) {
   background: var(--accent-deep);
 }
+.checkInButton {
+  background: #32634a;
+  border-color: #32634a;
+}
+.checkInButton:hover:not(:disabled) {
+  background: #244c38;
+}
 .secondary {
   background: #fff;
   border: 1px solid var(--booking-border, var(--line));
@@ -1903,6 +1910,9 @@
 .invoiceNumber b { font-size: 1.05em; }
 .invoiceVersion { font-weight: 700; color: var(--invoice-red); }
 .invoiceMeta dl:first-child > div { grid-template-columns: minmax(max-content, 40%) minmax(0, 1fr); }
+.invoiceMeta .invoiceGuestAddress { grid-column: 1 / -1; }
+.invoiceMeta .invoiceGuestAddress > div { grid-template-columns: minmax(max-content, 20%) minmax(0, 1fr); }
+.invoiceGuestAddress dd, .guestAddress { white-space: pre-wrap; overflow-wrap: anywhere; }
 .invoice .invoiceBusinessPhone {
   margin: 0;
   text-align: right;
@@ -1910,7 +1920,7 @@
   font-size: .85em;
 }
 .invoiceBrand { min-width: 0; }
-.invoiceBrand h2 { white-space: nowrap; }
+.invoice .invoiceBrand h2 { white-space: normal; line-height: 1.15; text-align: center; font-size: clamp(20px, 2.5vw, 27px); }
 .invoice .invoiceRooms {
   flex: 1 0 auto;
   border: 1px solid var(--invoice-rule);
@@ -1978,6 +1988,7 @@
 }
 @media print {
   .invoice { min-height: 270mm; }
+  .invoice .invoiceBrand h2 { font-size: 18pt; }
   .invoice .roomInvoiceHeader { grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.6fr) minmax(0, 1fr); }
   .invoiceBrand { grid-column: auto; grid-row: auto; }
   .invoice .invoiceBusinessPhone { grid-column: auto; }

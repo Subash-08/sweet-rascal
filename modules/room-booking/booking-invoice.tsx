@@ -6,6 +6,7 @@ import { HeartMark } from '../../components/heart-mark';
 import { BookingDrawer } from './booking-drawer';
 import { bookingTotals, dateTimeLabel, money } from './booking-calculations';
 import type { Booking, InvoiceBusiness } from './booking-types';
+import { roomBookingInvoiceBusiness } from './invoice-business';
 import styles from './room-booking.module.css';
 
 const sampleBusiness: InvoiceBusiness = { gstin: '33AAACP1935C1Z0', phone: '+91 94437 00000', name: 'Sweet Rascal', address: '# 5, Lover’s Lane, Yercaud - 636 601\nShevaroyan Hills, Madras Presidency', footer: 'Always welcome to your second home. Gramercy!' };
@@ -31,7 +32,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const snapshot = booking.invoice;
-  const issuedBusiness = snapshot?.business ?? business;
+  const issuedBusiness = snapshot?.business ?? roomBookingInvoiceBusiness(business);
   const b = snapshot?.booking ?? booking;
   const t = bookingTotals(b);
   const items = b.extraItems ?? (b.extraCharge > 0 ? [{ id: 'extra', name: 'Extra Charge', amount: b.extraCharge, note: '' }] : []);
@@ -72,7 +73,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
         </div>
       </div>
       {downloadError && <p role="alert" className={styles.error}>{downloadError}</p>}
-      <article ref={sheet} className={styles.invoice} data-invoice-kind="room-booking" aria-label="Room booking invoice">
+      <article ref={sheet} className={styles.invoice} data-invoice-kind="room-booking" data-invoice-brand={issuedBusiness.name} aria-label="Room booking invoice">
         <header className={styles.roomInvoiceHeader}>
           <div className={styles.invoiceStamp}>
             <strong>GSTIN: {issuedBusiness.gstin}</strong>
@@ -80,7 +81,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
             <span className={styles.invoiceVersion}>Room Booking Bill</span>
           </div>
           <div className={styles.invoiceBrand}>
-            <small>bon appétit!</small><h2>{issuedBusiness.name === 'Sweet Rascal' ? <>Sweet <HeartMark/> Rascal</> : issuedBusiness.name}</h2>
+            <h2>{issuedBusiness.name === 'Sweet Rascal' ? <>Sweet <HeartMark/> Rascal</> : issuedBusiness.name}</h2>
             <p style={{ whiteSpace: 'pre-line' }}>{issuedBusiness.address}</p>
           </div>
           <strong className={styles.invoiceBusinessPhone}>{issuedBusiness.phone}</strong>
@@ -90,6 +91,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
             <div><dt>Dated</dt><dd>{dateTimeLabel(snapshot?.issuedAt ?? b.checkOut)}</dd></div>
             <div><dt>Guest Name</dt><dd>{b.guest.name}</dd></div>
             <div><dt>Phone Number</dt><dd>{b.guest.phone || '—'}</dd></div>
+            {b.guestCount !== undefined && <div><dt>Number of Guests</dt><dd>{b.guestCount}</dd></div>}
             <div><dt>Chargeable Days</dt><dd>{t.count}</dd></div>
           </dl>
           <dl>
@@ -97,6 +99,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
             <div><dt>Check-In</dt><dd>{dateTimeLabel(b.checkIn)}</dd></div>
             <div><dt>Check-Out</dt><dd>{dateTimeLabel(b.checkOut)}</dd></div>
           </dl>
+          {b.guestAddress && <dl className={styles.invoiceGuestAddress}><div><dt>Customer Address</dt><dd>{b.guestAddress}</dd></div></dl>}
         </div>
         <table className={styles.invoiceRooms}>
           <colgroup><col style={{ width: '8%' }}/><col style={{ width: '36%' }}/><col style={{ width: '12%' }}/><col style={{ width: '22%' }}/><col style={{ width: '22%' }}/></colgroup>

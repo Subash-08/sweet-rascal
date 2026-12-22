@@ -21,7 +21,7 @@ export const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   return Number.isFinite(at.getTime()) && at.toISOString().slice(0, 10) === value;
 }, 'Enter a valid calendar date.');
 const method = z.enum(['Cash', 'UPI', 'Card']);
-const payment = z.object({ amount: money.refine(value => value > 0, 'Payment must be greater than zero.'), method, date: day });
+const payment = z.object({ amount: money.refine(value => value > 0, 'Payment must be greater than zero.'), method, date: day, at: z.iso.datetime({ offset: true }).optional() });
 export const line = z.object({ id: key.min(1), name: text.trim().min(1).max(120), price: money, quantity: z.number().int().min(1).max(99),
   note: text.optional(), priceReason: text.optional(), servedQuantity: z.number().int().min(0).max(99).optional() });
 const visitInput = z.object({
@@ -126,7 +126,7 @@ export async function changeCheckoutPayment(input: unknown, user: WorkspaceUser)
       if (order.discount && (order.discount.pending || order.discount.subtotal !== totals(order.items, order.taxRate ?? 0).subtotal)) throw new ApiError(409, 'Resolve the price adjustment before recording payment.');
       const balance = payable(order, order.taxRate ?? (await business(session)).taxRate) - (order.advance?.amount ?? 0) - sumPayments(payments);
       if (!order.items.length || data.amount > balance) throw new ApiError(400, 'Enter a payment up to the remaining balance.');
-      payments.push({ amount: data.amount, method: data.method, date });
+      payments.push({ amount: data.amount, method: data.method, date, at });
       activity = event(user, 'Payment recorded', data.method + ' · ₹' + (data.amount / 100).toFixed(2));
     } else {
       const payment = payments[data.index];
@@ -397,15 +397,15 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
     const order = record.payload as Visit;
     if (order.kind === 'Room booking') throw new ApiError(409, 'Open Room booking to manage the guest.');
     if (order.guestId === customerId) return { order };
-    const issuedGuest = (invoice.payload as Bill).order;
-    if ([order, issuedGuest].some(visit => visit.guestId || visit.guest?.trim() || visit.guestPhone?.trim())) {
-      throw new ApiError(409, 'This billed order already has customer details. They cannot be reassigned.');
+    const issuedGuest = ((invoice.correctedPayload ?? invoice.payload) as Bill).order;
+    if (order.guestId || issuedGuest.guestId) {
+      throw new ApiError(409, 'This billed order already has a linked customer.');
     }
     if (await RefundModel.exists({ billId: invoice._id, 'payload.cancelled': true }).session(session)) throw new ApiError(409, 'This bill was cancelled.');
     const guest = await CustomerModel.findOne({ _id: customerId, archivedAt: null }).select('name phone').session(session).lean();
     if (!guest) throw new ApiError(404, 'Choose an existing customer.');
     const entry = event(user, 'Customer linked after billing', guest.name);
-    const updated: Visit = { ...order, guestId: customerId, guest: guest.name, guestPhone: guest.phone,
+    const updated: Visit = { ...order, guestId: customerId, guest: order.guest?.trim() ? order.guest : guest.name, guestPhone: order.guestPhone?.trim() ? order.guestPhone : guest.phone,
       guestDetails: 'Collected', revision: record.revision + 1, updatedAt: entry.at, events: [...(order.events ?? []), entry] };
     await OrderModel.updateOne({ _id: orderId }, { $set: { payload: snapshot(updated), revision: updated.revision } }, { session });
     await AuditModel.create([{ actor: user.name, action: entry.action, entityId: orderId, detail: customerId }], { session });
@@ -589,7 +589,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     const at = new Date().toISOString();
     let refund: Refund | undefined;
     const payments = [...previous.payments];
-    if (difference > 0) payments.push({ amount: difference, method: value.method, date: serviceDay() });
+    if (difference > 0) payments.push({ amount: difference, method: value.method, date: serviceDay(), at });
     if (difference < 0) {
       const oldTotals = visitTotals(previous.order, previous.taxRate);
       const remainingSales = Math.max(0, oldTotals.total - refunds.reduce((sum, row) => sum + row.salesAmount, 0) + (previous.returnedSalesAtCorrection ?? 0));

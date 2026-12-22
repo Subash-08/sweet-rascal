@@ -15,7 +15,7 @@ export function ConnectedOrders({ data, refresh, open, start, bill, onLinkCustom
   const params = useSearchParams();
   const query = params.get('q')?.slice(0, 80) ?? '';
   const status = params.get('orderStatus') || 'All orders';
-  const sort = params.get('orderSort') || 'oldest';
+  const sort = params.get('orderSort') || 'newest';
   const page = Math.max(1, Number(params.get('page')) || 1);
   const pageSize = params.get('pageSize') === '50' ? 50 : 20;
   const [retry, setRetry] = useState(0);
@@ -27,12 +27,11 @@ export function ConnectedOrders({ data, refresh, open, start, bill, onLinkCustom
   const error = !loading ? result?.error : undefined;
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
     const timer = setTimeout(() => {
-      workspaceRequest(request, { signal: controller.signal }).then(data => { if (active) setResult({ key, data }); })
-        .catch(error => { if (active && !controller.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : 'Could not load orders.' }); });
+      workspaceRequest(request).then(data => { if (active) setResult({ key, data }); })
+        .catch(error => { if (active) setResult({ key, error: error instanceof Error ? error.message : 'Could not load orders.' }); });
     }, query.trim() ? 120 : 0);
-    return () => { active = false; clearTimeout(timer); controller.abort('Order search superseded'); };
+    return () => { active = false; clearTimeout(timer); };
   }, [request, key, query]);
   function change(values: Record<string, string>, replace = false) {
     const url = new URL(window.location.href);
@@ -49,7 +48,7 @@ export function ConnectedOrders({ data, refresh, open, start, bill, onLinkCustom
     remoteLoading={loading} historyLimited remoteControls={<>
       <SearchInput value={query} onChange={q => change({ q }, true)} placeholder="Search orders…" />
       <select aria-label="Order status" value={status} onChange={event => change({ orderStatus: event.target.value })}>{['All orders', 'Draft', 'Open', 'Upcoming', 'Waiting for bill', 'Billed', 'Cancelled'].map(value => <option key={value}>{value}</option>)}</select>
-      <select aria-label="Order sort" value={sort} onChange={event => change({ orderSort: event.target.value })}><option value="oldest">Oldest first</option><option value="newest">Newest first</option><option value="reference">Order number A–Z</option><option value="reference-desc">Order number Z–A</option><option value="guest">Guest A–Z</option><option value="guest-desc">Guest Z–A</option></select>
+      <select aria-label="Order sort" value={sort} onChange={event => change({ orderSort: event.target.value })}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="reference">Order number A–Z</option><option value="reference-desc">Order number Z–A</option><option value="guest">Guest A–Z</option><option value="guest-desc">Guest Z–A</option></select>
       <select aria-label="Orders per page" value={pageSize} onChange={event => change({ pageSize: event.target.value })}><option value="20">20 per page</option><option value="50">50 per page</option></select>
     </>} remoteFooter={<>
       {error && <p role="alert" className="error">{error} <button className="btn secondary" onClick={() => setRetry(value => value + 1)}>Try again</button></p>}

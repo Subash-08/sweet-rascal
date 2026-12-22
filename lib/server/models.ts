@@ -49,6 +49,7 @@ customerSchema.index({ nameKey: 1, _id: 1 });
 customerSchema.index({ phone: 1, _id: 1 });
 customerSchema.index({ archivedAt: 1, nameKey: 1, _id: 1 });
 customerSchema.index({ archivedAt: 1, phone: 1, _id: 1 });
+customerSchema.index({ archivedAt: 1, createdAt: -1, _id: -1 });
 customerSchema.index({ updatedAt: -1, _id: -1 });
 customerSchema.index({ 'googleLink.scope': 1, 'googleLink.group': 1 });
 customerSchema.index({ 'companions.phone': 1 });
@@ -167,6 +168,13 @@ export function ensureReadIndexes() {
   readIndexes ??= Promise.all([OrderModel, InvoiceModel, RefundModel, RoomCommandModel].map(model => model.createIndexes())).then(() => {})
     .catch(error => { readIndexes = undefined; throw error; });
   return readIndexes;
+}
+
+let customerDirectoryIndex: Promise<string> | undefined;
+export function ensureCustomerDirectoryIndex() {
+  customerDirectoryIndex ??= CustomerModel.collection.createIndex({ archivedAt: 1, createdAt: -1, _id: -1 })
+    .catch(error => { customerDirectoryIndex = undefined; throw error; });
+  return customerDirectoryIndex;
 }
 
 /** Only add declared indexes. Existing indexes are never dropped automatically. */

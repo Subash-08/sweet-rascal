@@ -44,7 +44,7 @@ async function seed() {
     let booking = {
       id, roomId: room.id, roomName: room.name, rate: room.rate,
       guest: { id: guest._id, name: guest.name, phone: guest.phone ?? '' },
-      checkIn: fixture.from + 'T12:00', checkOut: fixture.to + 'T11:00', status: 'Confirmed',
+      checkIn: fixture.from + 'T12:00', checkOut: fixture.to + 'T10:00', status: 'Confirmed',
       discount: 0, extraCharge: 0, extraReviewed: false, notes: 'Sample accommodation booking',
       payments: [{ id: randomUUID(), at: new Date().toISOString(), method: 'UPI', amount: fixture.advance, kind: 'advance' }], events: [],
     };

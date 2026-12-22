@@ -60,13 +60,14 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
   const bills = [...billsById.values()].filter(bill => !bill.voided && inRange(bill.date) &&
     (service === 'All service' || (bill.order.kind || 'Dine-in') === service) &&
     (method === 'All methods' || bill.payments.some(payment => payment.method === method) || bill.order.advance?.method === method) &&
-    matches(bill.id + ' ' + guestLabel(bill.order)));
+    matches(bill.id + ' ' + guestLabel(bill.order)))
+    .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time) || b.id.localeCompare(a.id));
   const refunds = (data.refunds ?? []).filter(refund => {
     const bill = billsById.get(refund.billId);
     return inRange(inServiceDay(refund.at)) && (method === 'All methods' || refund.method === method) &&
       (service === 'All service' || (bill?.order.kind || 'Dine-in') === service) &&
       matches(refund.billId + ' ' + refund.reason + ' ' + refund.actor);
-  });
+  }).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
   const roomActivity = roomAccounts.flatMap(account => (account.events ?? []).map(event => ({ ...event, orderId: account.id, kind: 'Room guest food' as const })));
   const activity = [...data.orders.flatMap(order => (order.events ?? []).map(event => ({ ...event, orderId: order.id, kind: order.kind || 'Dine-in' }))), ...roomActivity]
     .filter(event => inRange(inServiceDay(event.at)) && (service === 'All service' || event.kind === service) &&

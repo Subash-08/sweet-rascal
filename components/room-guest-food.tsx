@@ -121,7 +121,8 @@ export function RoomGuestFood({ role, manageBilling = role === 'Owner', business
   const open = preview.accounts.filter(account => !account.bill);
   const issued = preview.accounts.filter(account => account.bill);
   const query = search.trim().toLowerCase();
-  const filtered = preview.accounts.filter(account => [account.room, account.guest, account.phone, account.id, account.bill?.id].join(' ').toLowerCase().includes(query));
+  const filtered = preview.accounts.filter(account => [account.room, account.guest, account.phone, account.id, account.bill?.id].join(' ').toLowerCase().includes(query))
+    .sort((a, b) => ((b.bill?.date ?? b.date) + (b.bill?.time ?? '')).localeCompare((a.bill?.date ?? a.date) + (a.bill?.time ?? '')) || b.id.localeCompare(a.id));
   const sales = filtered.filter(account => account.bill && (!from || account.bill.date >= from) && (!to || account.bill.date <= to));
   const views: View[] = connected ? ['Open bills', 'Issued bills'] : role === 'Owner' ? ['Open bills', 'Issued bills', 'Payments', 'Customers', 'Activity', 'Sales'] : ['Open bills', 'Issued bills', 'Payments', 'Customers', 'Activity'];
   const safeView = views.includes(view) ? view : 'Open bills';
@@ -134,7 +135,8 @@ export function RoomGuestFood({ role, manageBilling = role === 'Owner', business
       events: [...account.events, roomEvent(role, 'Dining finished · table released')] } : account) });
     setMessage('Dining finished. The preview table is free; the food bill is unchanged.');
   }
-  const payments = safeView === 'Payments' ? filtered.flatMap(account => account.payments.filter(row => paymentMethod === 'All' || row.method === paymentMethod).map(row => ({ ...row, account }))) : [];
+  const payments = safeView === 'Payments' ? filtered.flatMap(account => account.payments.filter(row => paymentMethod === 'All' || row.method === paymentMethod).map(row => ({ ...row, account })))
+    .sort((a, b) => b.at.localeCompare(a.at)) : [];
   const events = safeView === 'Activity' ? filtered.flatMap(account => account.events.map(row => ({ ...row, account }))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 50) : [];
   function exportSales() {
     const rows = sales.map(account => [account.bill!.id, account.bill!.date, account.room, account.guest, (roomTotals(account).total / 100).toFixed(2)]);
