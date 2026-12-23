@@ -18,7 +18,8 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
   const settled = (visit: Visit) => data.bills.find(bill => bill.order.id === visit.id);
   const cancelledBills = new Set(data.refunds?.filter(refund => refund.cancelled).map(refund => refund.billId));
   const live = data.orders.filter(visit => visit.kind !== 'Room booking' && ['Open', 'Upcoming', 'Draft'].includes(visit.status));
-  const ready = live.filter(visit => visit.kind === 'Room guest food' && visit.items.length > 0 || visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0);
+  const ready = live.filter(visit => payable(visit, data.business.taxRate) > 0 &&
+    (visit.kind === 'Room guest food' && visit.items.length > 0 || visit.readyForBilling || visit.guestLeftAt || visit.discount?.pending || (visit.payments?.length ?? 0) > 0));
   const issued = data.orders.filter(visit => visit.kind !== 'Room booking' && visit.status === 'Billed' && settled(visit));
   const rows = (tab === 'Waiting for bill' ? ready : tab === 'Open orders' ? live : issued)
     .slice().sort((a, b) => {
@@ -34,6 +35,7 @@ export function BillingDesk({ data, open, view, closeVisit, startOrder, viewHist
       return <Badge tone={amount(visit) === 0 ? 'blue' : 'amber'}>{amount(visit) === 0 ? 'Paid · bill pending' : 'Departed · balance due'}</Badge>;
     }
     if (bill) return <Badge tone="green">Paid</Badge>;
+    if (amount(visit) === 0 && payable(visit, data.business.taxRate) > 0) return <Badge tone="blue">Paid · bill pending</Badge>;
     if (visit.discount?.pending) return <Badge tone="amber">Discount approval needed</Badge>;
     return <Badge tone={visit.readyForBilling ? 'blue' : 'gray'}>{visit.readyForBilling ? 'Waiting for bill' : visit.status === 'Open' ? 'Order taken' : visit.status}</Badge>;
   }

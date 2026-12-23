@@ -5,8 +5,8 @@ import { ApiError, applicationOrigin, checkOrigin, checkPassword, currentUser, h
 import { connectDatabase, databaseConfigured } from '../../../../lib/server/database';
 import { AttemptModel, AuditModel, BusinessModel, CustomerModel, InvoiceModel, SessionModel, UserModel, ensureCustomerDirectoryIndex, ensureIndexes } from '../../../../lib/server/models';
 import { accountEmailInput, businessInput, customerInput } from '../../../../lib/server/validation';
-import { customerPhonePattern, parseContactPhone } from '../../../../lib/phone';
-import { contactFullName, customerPageSizes, defaultCustomerPageSize, googleContactsForGuest, initialData, returningVisitFields, serviceDay, type Visit } from '../../../../lib/demo';
+import { parseContactPhone } from '../../../../lib/phone';
+import { contactFullName, customerPageSizes, defaultCustomerPageSize, googleContactsForGuest, initialData, returningVisitFields, serviceDay, sweetRascalGstin, type Visit } from '../../../../lib/demo';
 import { changeCheckoutPayment, correctBill, linkBilledCustomer, loadOperations, operationsVersion, orderCommand, refundCommand, saveCatalog, transaction } from '../../../../lib/server/operations';
 import { dailyReport, exportDailyReport, exportHistory, historyPage, invoiceDetail, orderDetail, overview, recentCustomerBills } from '../../../../lib/server/history';
 import { exportGst, gstReport } from '../../../../lib/server/gst-report';
@@ -16,6 +16,9 @@ import { orderList } from '../../../../lib/server/order-list';
 import { csvResponse, xlsxResponse } from '../../../../lib/server/tabular-export';
 import { cookieName as googleAccessCookie, stateCookie as googleFlowCookie } from '../../../../lib/google-contacts-server';
 import { accessPresets, accountAccess, canManageAccount } from '../../../../lib/staff-access';
+import { readInvoiceSequences, setInvoiceSequence } from '../../../../lib/server/invoice-sequence';
+
+import { customerSearch, customerDuplicatePhone } from '../../../../lib/server/customer-search';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,16 +27,6 @@ const json = (body: object, status = 200) => NextResponse.json(body, { status, h
 const cookieOptions = () => ({ httpOnly: true, secure: applicationOrigin().startsWith('https:'), sameSite: 'lax' as const, path: '/' });
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function customerSearch(query: string) {
-  const phonePattern = customerPhonePattern(query);
-  const sortKey: 'phone' | 'nameKey' = phonePattern ? 'phone' : 'nameKey';
-  const filter = query ? phonePattern
-    ? { $or: ['phone', 'phoneOriginal', 'companions.phone', 'companions.phoneOriginal'].map(field => ({ [field]: { $regex: phonePattern } })) }
-    : { $or: ['nameKey', 'name', 'middleName', 'surname'].map(field => ({
-      [field]: { $regex: '(?:^|[^\\p{L}\\p{N}])' + query.split(/\s+/).map(escapeRegex).join('\\s+'), $options: 'i' },
-    })) } : {};
-  return { sortKey, filter };
-}
 function failure(error: unknown) {
   if (error instanceof ApiError) return json({ message: error.message }, error.status);
   if (error instanceof ZodError) return json({ message: error.issues[0]?.message || 'Check the form.' }, 400);
@@ -64,7 +57,7 @@ async function business() {
   }, { upsert: true, returnDocument: 'after' }).lean();
 }
 function businessDto(value: NonNullable<Awaited<ReturnType<typeof business>>>) {
-  return { name: value.name, address: value.address, phone: value.phone, gstin: value.gstin, footer: value.footer,
+  return { name: value.name, address: value.address, phone: value.phone, gstin: sweetRascalGstin, footer: value.footer,
     taxRate: value.taxRate, contactSync: value.contactSync, staffDiscountLimit: value.staffDiscountLimit, revision: value.revision };
 }
 
@@ -79,8 +72,12 @@ export async function GET(request: NextRequest, context: Context) {
       return json({ configured: true, user, business: businessDto(settings!), operations });
     }
     const user = await requireUser(action === 'users' || action === 'audit' || action === 'customer-export' || action === 'gst-report' || action === 'gst-export' || action === 'daily-report' || action === 'daily-report-export');
-    if (action === 'daily-report') return json(await dailyReport(request.nextUrl.searchParams.get('day') || serviceDay(), user));
-    if (action === 'daily-report-export') return await exportDailyReport(request.nextUrl.searchParams.get('day') || serviceDay(), request.nextUrl.searchParams.get('format') ?? '', user, request.signal);
+    if (action === 'invoice-sequences') {
+      if (user.role !== 'Owner') throw new ApiError(403, 'Owner or manager access is required to view invoice numbering.');
+      return json({ sequences: await readInvoiceSequences() });
+    }
+    if (action === 'daily-report') return json(await dailyReport(request.nextUrl.searchParams, user));
+    if (action === 'daily-report-export') return await exportDailyReport(request.nextUrl.searchParams, request.nextUrl.searchParams.get('format') ?? '', user, request.signal);
     if (action === 'gst-report') return json(await gstReport(request.nextUrl.searchParams));
     if (action === 'gst-export') return await exportGst(request.nextUrl.searchParams, request.signal);
     if (action === 'customer-export') {
@@ -168,11 +165,14 @@ export async function GET(request: NextRequest, context: Context) {
         const count = CustomerModel.countDocuments(filter);
         const readPage = (page: number) => CustomerModel.find(filter).select(fields).sort(directorySort)
           .skip((page - 1) * pageSize).limit(pageSize).maxTimeMS(5000).lean().exec();
-        const [total, firstPage] = await Promise.all([count.maxTimeMS(5000).exec(), requested === 1 ? readPage(1) : undefined]);
+        const [total, firstPage, archivedMatches] = await Promise.all([
+          count.maxTimeMS(5000).exec(), requested === 1 ? readPage(1) : undefined,
+          query && !archived ? CustomerModel.countDocuments({ ...search, archivedAt: { $ne: null } }).maxTimeMS(5000).exec() : 0,
+        ]);
         const pageCount = Math.ceil(total / pageSize);
         const page = Math.min(requested, pageCount || 1);
         const customers = total ? firstPage ?? await readPage(page) : [];
-        return json({ items: customers.map(value => customerDto(value, false, true)), total, page, pageCount, pageSize });
+        return json({ items: customers.map(value => customerDto(value, false, true)), total, page, pageCount, pageSize, archivedMatches });
       }
       const cursor = request.nextUrl.searchParams.get('cursor');
       let after = {};
@@ -236,8 +236,12 @@ export async function POST(request: NextRequest, context: Context) {
       }
       return response;
     }
-    const user = await requireUser(action === 'business' || action === 'users' || action === 'customer-archive');
+    const user = await requireUser(action === 'business' || action === 'users' || action === 'customer-archive' || action === 'invoice-sequences');
     const input = await body(request);
+    if (action === 'invoice-sequences') {
+      const sequence = await transaction(session => setInvoiceSequence(input, user, session));
+      return json({ sequence });
+    }
     if (action === 'room-booking') {
       await business();
       return json(await changeRoomBooking(input, user));
@@ -331,9 +335,14 @@ export async function POST(request: NextRequest, context: Context) {
         const previous = await CustomerModel.findById(value.id).session(session).lean();
         if (previous && value.revision !== previous.revision) throw new ApiError(409, 'Someone updated this customer. Open their record again before saving.');
         if (previous?.archivedAt) throw new ApiError(409, 'Restore this customer before editing.');
-        if (!value.phone && (!previous || previous.phone)) throw new ApiError(400, 'Enter the customer’s phone number.');
-        if (value.phone && value.phone !== previous?.phone && await CustomerModel.exists({ _id: { $ne: value.id }, phone: value.phone }).session(session)) {
-          throw new ApiError(409, 'This phone number already belongs to a customer. Search for that customer by number.');
+        if (value.phone && value.phone !== previous?.phone) {
+          const duplicate = await CustomerModel.findOne({ _id: { $ne: value.id }, ...customerDuplicatePhone(value.phone) })
+            .select('_id name middleName surname archivedAt').session(session).lean();
+          if (duplicate) {
+            throw new ApiError(409, 'This phone number belongs to ' + contactFullName(duplicate) +
+              (duplicate.archivedAt ? '. The customer is archived. Ask the owner to restore them under Customers → Archived.'
+                : '. Open Customers and search this number to use the existing customer.'));
+          }
         }
         const sync: 'Sync pending' | 'No phone' = googleContactsForGuest(value).length ? 'Sync pending' : 'No phone';
         const surname = value.surname ?? previous?.surname;
@@ -367,7 +376,7 @@ export async function POST(request: NextRequest, context: Context) {
       await database.connection.transaction(async session => {
         const existing = await business();
         if (existing?.revision !== revision) throw new ApiError(409, 'Settings changed on another device. Reload before saving.');
-        saved = await BusinessModel.findOneAndUpdate({ _id: 'restaurant', revision }, { $set: { ...fields, changedBy: user.id }, $inc: { revision: 1 } },
+        saved = await BusinessModel.findOneAndUpdate({ _id: 'restaurant', revision }, { $set: { ...fields, gstin: sweetRascalGstin, changedBy: user.id }, $inc: { revision: 1 } },
           { returnDocument: 'after', runValidators: true, session }).lean();
         if (!saved) throw new ApiError(409, 'Settings changed on another device. Reload before saving.');
         await AuditModel.create([{ actor: user.name, action: 'Settings updated', entityId: 'restaurant',

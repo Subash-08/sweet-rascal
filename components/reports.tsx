@@ -102,7 +102,7 @@ export function Reports({ data, viewBill, openOrder }: { data: Database; viewBil
       <div id="report-filter-fields" className={'report-filter-grid' + (filtersOpen ? ' is-open' : '')}>
         <Field label="Start date"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field>
         <Field label="End date"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field>
-        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Parcel</option><option>Room guest food</option><option>Room booking</option></select></Field>
+        <Field label="Service"><select value={service} onChange={event => setService(event.target.value)}><option>All service</option><option>Dine-in</option><option>Room guest food</option><option>Room booking</option></select></Field>
         {tab !== 'Activity' && <Field label={tab === 'Sales' ? 'Bills paid using' : 'Refund method'}><select value={method} onChange={event => setMethod(event.target.value)}><option>All methods</option>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>}
       </div>
       <SearchInput value={query} onChange={setQuery} placeholder={tab === 'Activity' ? 'Search order, staff or action…' : 'Search bill, guest or reason…'} />

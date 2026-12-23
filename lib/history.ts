@@ -21,7 +21,7 @@ export type DailyReportResponse = {
   bills: HistoryResponse; payments: HistoryResponse; refunds: HistoryResponse; activity: HistoryResponse;
   averageBill: number; paymentCollection: PaymentCollection[];
   dishes: { id: string; name: string; quantity: number; subtotal: number }[];
-  services: { kind: HistoryRow['kind']; bills: number; guests: number }[];
+  services: { kind: HistoryRow['kind']; bills: number; guests: number; sales: number; gst: number }[];
 };
 
 export function dailyHeadline(data: DailyReportResponse) {

@@ -1,4 +1,5 @@
 import 'server-only';
+import { allocateInvoiceNumber } from './invoice-sequence';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ClientSession } from 'mongoose';
@@ -11,7 +12,7 @@ import { emptyVisit, serviceDay, type Business } from '../demo';
 import { parseContactPhone } from '../phone';
 import { canManageBilling } from '../staff-access';
 import { ApiError, type WorkspaceUser } from './auth';
-import { AccommodationRoomModel, AccommodationBookingModel, AccommodationCommandModel, AuditModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, ensureAccommodationIndexes } from './models';
+import { AccommodationRoomModel, AccommodationBookingModel, AccommodationCommandModel, AuditModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, ensureAccommodationIndexes } from './models';
 import { business, day, transaction } from './operations';
 
 const key = z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/);
@@ -108,11 +109,7 @@ export async function readRoomBooking(user: WorkspaceUser, settings: Business, p
       AccommodationBookingModel.countDocuments({ $and: [visible, { 'payload.status': 'Checked out' }] }),
     ]);
     const records = new Map([...calendar, ...list, ...(linked ? [linked] : [])].map(row => [row._id, row]));
-    const bookings = [...records.values()].map(row => {
-      const booking = { ...row.payload, revision: row.revision } as SavedBooking;
-      if (user.role !== 'Owner' && booking.invoice) booking.invoice = { ...booking.invoice, markedForReview: false };
-      return booking;
-    });
+    const bookings = [...records.values()].map(row => ({ ...row.payload, revision: row.revision } as SavedBooking));
     return { rooms: availableRooms, bookings, listIds: list.map(row => row._id), total, checkedIn, issued,
       contacts: [], business: settings, canManage: manage(user), role: user.role, actorId: user.id };
   }
@@ -123,11 +120,7 @@ export async function readRoomBooking(user: WorkspaceUser, settings: Business, p
   if (page !== undefined) query.skip((page - 1) * 50).limit(51);
   await ensureAccommodationIndexes();
   const [availableRooms, rows] = await Promise.all([rooms(), query.lean()]);
-  const bookings = (page === undefined ? rows : rows.slice(0, 50)).map(row => {
-    const booking = { ...row.payload, revision: row.revision } as SavedBooking;
-    if (user.role !== 'Owner' && booking.invoice) booking.invoice = { ...booking.invoice, markedForReview: false };
-    return booking;
-  });
+  const bookings = (page === undefined ? rows : rows.slice(0, 50)).map(row => ({ ...row.payload, revision: row.revision } as SavedBooking));
   return { rooms: availableRooms, bookings, contacts: [], business: settings, canManage: manage(user), role: user.role,
     ...(page !== undefined ? { page, next: rows.length > 50 ? page + 1 : null } : {}) };
 }
@@ -233,9 +226,9 @@ async function saveProjection(next: SavedBooking, old: SavedBooking | undefined,
   if (old?.invoice && !existing) fail('The original room invoice is missing.');
   const previousBill = existing?.correctedPayload ?? existing?.payload;
   const bill = { id: invoice.id, date: previousBill?.date ?? serviceDay(), time: previousBill?.time ?? localNow().slice(11),
-    order: { ...order, payments: billPayments }, kind: 'Room booking', roomBooking: clean({ ...next, invoice: { ...invoice, markedForReview: false } }), payments: billPayments,
+    order: { ...order, payments: billPayments }, kind: 'Room booking', roomBooking: clean(next), payments: billPayments,
     business: previousBill?.business ?? { ...settings, ...(invoice.business ?? roomBookingInvoiceBusiness(settings)), taxRate: 2.5 }, taxRate: 2.5,
-    gstReview: invoice.markedForReview ? { at: now, by: user.name, reason: 'Marked for review' } : null,
+    gstReview: previousBill?.gstReview ?? { at: now, by: user.name, reason: 'Automatically included' },
     correctionVersion: invoice.version - 1,
     returnedAtCorrection: refunds.reduce((sum, row) => sum + row.payload.salesAmount, 0),
     returnedSalesAtCorrection: refunds.reduce((sum, row) => sum + row.payload.salesAmount, 0),
@@ -370,15 +363,10 @@ export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
         if (!old?.invoice && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(issuer.gstin)) fail('Save a valid GSTIN before issuing a taxable bill.');
         let id = old?.invoice?.id;
         if (!id) {
-          const today = serviceDay();
-          const year = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 4 ? 1 : 0);
-          const series = String(year).slice(-2) + String(year + 1).slice(-2);
-          const sequence = await CounterModel.findByIdAndUpdate('invoice-' + series, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session }).lean();
-          if (sequence!.value > 999999) fail('Invoice series is full.');
-          id = 'SR' + series + '/' + String(sequence!.value).padStart(6, '0');
+          id = await allocateInvoiceNumber('rhs', session);
         }
         next.invoice = { id, issuedAt: old?.invoice?.issuedAt ?? now, version: (old?.invoice?.version ?? 0) + 1,
-          markedForReview: (user.role === 'Owner' ? request.marked : undefined) ?? old?.invoice?.markedForReview ?? next.payments.some(payment => payment.method === 'UPI' && payment.amount > 0 && !payment.reversed), booking: clean(next),
+          markedForReview: true, booking: clean(next),
           business: issuer };
       }
       await AccommodationBookingModel.updateOne({ _id: next.id }, { $set: { payload: clean(next), revision: next.revision } }, { upsert: true, session });
@@ -397,6 +385,5 @@ export async function changeRoomBooking(input: unknown, user: WorkspaceUser) {
     await AccommodationCommandModel.create([{ _id: request.requestId, signature, actor: user.id, response: clean(response) }], { session });
     return response;
   });
-  if (user.role !== 'Owner' && result.booking?.invoice) result.booking.invoice = { ...result.booking.invoice, markedForReview: false };
   return result;
 }

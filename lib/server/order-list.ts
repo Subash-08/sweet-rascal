@@ -7,6 +7,29 @@ import { visibleBill } from './bill-visibility';
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Match payable() for old orders as well as newly validated saves.
+const positiveBillTotal = { $let: {
+  vars: { subtotal: { $sum: { $map: { input: { $ifNull: ['$payload.items', []] }, as: 'line',
+    in: { $multiply: ['$$line.price', '$$line.quantity'] } } } } },
+  in: { $let: {
+    vars: { net: { $subtract: ['$$subtotal', { $cond: [
+      { $and: [{ $eq: ['$payload.discount.pending', false] }, { $eq: ['$payload.discount.subtotal', '$$subtotal'] }] },
+      { $cond: [{ $eq: ['$payload.discount.kind', 'percent'] },
+        { $floor: { $add: [{ $divide: [{ $multiply: ['$$subtotal', '$payload.discount.value'] }, 100] }, 0.5] } },
+        '$payload.discount.value'] }, 0,
+    ] }] } },
+    in: { $let: {
+      vars: { total: { $add: ['$$net', { $multiply: [2, { $floor: { $add: [
+        { $divide: [{ $multiply: ['$$net', { $ifNull: ['$payload.taxRate', 0] }] }, 100] }, 0.5,
+      ] } }] }] } },
+      in: { $gt: [{ $add: [
+        { $cond: ['$payload.roundToRupee', { $multiply: [100, { $floor: { $divide: [{ $add: ['$$total', 50] }, 100] } }] }, '$$total'] },
+        { $ifNull: ['$payload.tip', 0] },
+      ] }, 0] },
+    } },
+  } },
+} };
+
 export async function orderList(params: URLSearchParams, user: WorkspaceUser) {
   const status = params.get('status') || 'All orders';
   const sort = params.get('sort') || 'newest';
@@ -25,7 +48,7 @@ export async function orderList(params: URLSearchParams, user: WorkspaceUser) {
       { _id: { $in: issuedToday.map(bill => bill.orderId) } },
     ] });
   }
-  if (status === 'Waiting for bill') conditions.push({ 'payload.readyForBilling': true, status: { $nin: ['Billed', 'Cancelled'] } });
+  if (status === 'Waiting for bill') conditions.push({ 'payload.readyForBilling': true, status: { $nin: ['Billed', 'Cancelled'] }, $expr: positiveBillTotal });
   else if (status !== 'All orders') conditions.push({ status });
   if (q) {
     const pattern = escapeRegex(q);

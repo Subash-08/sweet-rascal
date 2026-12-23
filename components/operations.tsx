@@ -8,6 +8,7 @@ import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
 import { ContactNote } from './contact-note';
 import { displayPhone, parseContactPhone } from '../lib/phone';
+import { roomBookingGstin } from '../modules/room-booking/invoice-business';
 
 export type Update = (value: SetStateAction<Database>) => void | Promise<void>;
 const recordId = (prefix: string) => prefix + '-' + crypto.randomUUID();
@@ -81,7 +82,7 @@ function eventTime(value: string) {
 
 export function Orders({ data, open, start, bill, historyLimited = false, onLinkCustomer, remoteControls, remoteFooter, remoteLoading = false }: { data: Database; open: (order: Visit) => void; start: () => void; bill: (bill: Bill) => void; historyLimited?: boolean; onLinkCustomer?: (order: Visit) => void; remoteControls?: ReactNode; remoteFooter?: ReactNode; remoteLoading?: boolean }) {
   const [status, setStatus] = useState('All orders');
-  const billingQueue = (order: Visit) => order.readyForBilling && order.status !== 'Billed' && order.status !== 'Cancelled';
+  const billingQueue = (order: Visit) => order.readyForBilling && order.status !== 'Billed' && order.status !== 'Cancelled' && payable(order, data.business.taxRate) > 0;
   const billsByOrder = new Map(data.bills.map(item => [item.order.id, item]));
   const cancelledBills = new Set(data.refunds?.filter(refund => refund.cancelled).map(refund => refund.billId));
   const canLink = (order: Visit, bill?: Bill) => onLinkCustomer && bill && !bill.voided && order.status === 'Billed' &&
@@ -207,8 +208,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     if (!name) return 'Enter the customer’s name.';
     const phone = parseContactPhone(rawPhone);
     if (phone === undefined) return 'Enter a valid phone number with the country code for international numbers.';
-    if (!phone && (!guest || guest.phone)) return 'Enter the customer’s mobile number.';
-    if (phone && phone !== guest?.phone && guests.some(item => item.id !== guest?.id && parseContactPhone(item.phone) === phone)) return 'This mobile number already belongs to a customer. Search for that customer by number.';
+    if (phone && phone !== guest?.phone && guests.some(item => item.id !== guest?.id && !item.archivedAt && parseContactPhone(item.phone) === phone)) return 'This mobile number already belongs to a customer. Search for that customer by number.';
     const invalidContact = companions.findIndex(item => !item.name.trim() || !parseContactPhone(item.phone));
     if (invalidContact !== -1) {
       return 'Additional contact ' + (invalidContact + 1) + ': ' +
@@ -238,7 +238,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     <Field label="First name"><input name="name" autoComplete="off" maxLength={120} required defaultValue={guest?.name} /></Field>
     <Field label="Middle name (optional)"><input name="middleName" autoComplete="additional-name" maxLength={120} defaultValue={guest?.middleName ?? ''} /></Field>
     <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} defaultSurname={defaultSurname} />
-    <Field label="Phone number"><input name="phone" type="tel" autoComplete="tel" maxLength={64} placeholder="e.g. +91 98765 43210" defaultValue={guest?.phone} required={!guest || Boolean(guest.phone)} aria-describedby="customer-phone-format" /></Field>
+    <Field label="Phone number (optional)"><input name="phone" type="tel" autoComplete="tel" maxLength={64} placeholder="e.g. +91 98765 43210" defaultValue={guest?.phone} aria-describedby="customer-phone-format" /></Field>
     <p className="hint wide" id="customer-phone-format">For numbers outside India, include the country code with +.</p>
     <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
@@ -437,7 +437,7 @@ export function Payments({ data, view }: { data: Database; view: (bill: Bill) =>
     }),
   ].sort((a, b) => b.date.localeCompare(a.date));
   return <><Title title="Payments" subtitle="Review recorded advances and checkout payments." /><DataTable rows={payments.filter(payment => (method === 'All methods' || method === payment.method) && (service === 'All services' || service === (payment.order.kind ?? 'Dine-in')))} search={payment => payment.order.id + ' ' + payment.bill?.id + ' ' + guestLabel(payment.order)}
-    placeholder="Search bill, order or guest…" filters={<><select aria-label="Service" value={service} onChange={e => setService(e.target.value)}>{['All services', 'Dine-in', 'Room guest food', 'Room booking', 'Parcel'].map(name => <option key={name}>{name}</option>)}</select><select aria-label="Payment method" value={method} onChange={e => setMethod(e.target.value)}>{['All methods', ...methods].map(name => <option key={name}>{name}</option>)}</select></>}
+    placeholder="Search bill, order or guest…" filters={<><select aria-label="Service" value={service} onChange={e => setService(e.target.value)}>{['All services', 'Dine-in', 'Room guest food', 'Room booking'].map(name => <option key={name}>{name}</option>)}</select><select aria-label="Payment method" value={method} onChange={e => setMethod(e.target.value)}>{['All methods', ...methods].map(name => <option key={name}>{name}</option>)}</select></>}
     mobileCard={payment => <TicketCard reference={payment.bill?.id ?? payment.order.id} guest={guestLabel(payment.order)}
       context={shortDate(payment.date) + ' · ' + (payment.order.kind ?? 'Dine-in') + ' · ' + payment.kind} status={<Badge>{payment.method}</Badge>}
       amount={<b>{rupees(payment.amount, true)}</b>} action="View bill" onOpen={payment.bill ? () => view(payment.bill!) : undefined} />}
@@ -496,7 +496,8 @@ export function Settings({ business, update, notify, persist }: { business: Busi
       finally { setSaving(false); }
     }}><fieldset className="settings-group"><legend>Restaurant and bill</legend><div className="form-grid">
       <Field label="Restaurant name"><input name="name" required defaultValue={business.name} /></Field><Field label="Phone"><input name="phone" type="tel" required defaultValue={business.phone} /></Field>
-      <Field label="Address" wide><input name="address" required defaultValue={business.address} /></Field><Field label="GSTIN"><input name="gstin" required defaultValue={business.gstin} /></Field>
+      <Field label="Address" wide><input name="address" required defaultValue={business.address} /></Field><Field label="Sweet Rascal GSTIN"><input name="gstin" readOnly value={business.gstin} /></Field>
+      <Field label="Room booking GSTIN"><input readOnly value={roomBookingGstin} /></Field>
       <Field label="Total GST (%)"><input name="totalGst" type="number" step="0.01" min={0} max={100} required value={gstRate} onChange={event => setGstRate(event.target.value)} /></Field>
       <p className="hint wide" role="status">{gstRate && Number.isFinite(gstComponent) ? `CGST ${gstComponent}% + SGST ${gstComponent}%.` : 'Enter the combined GST percentage.'}</p>
       <p className="hint wide"><strong>Saved total GST: {business.taxRate * 2}%.</strong> Enter 5 for 5% combined GST. Existing orders and issued bills keep their recorded rate.</p>

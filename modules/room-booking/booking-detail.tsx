@@ -64,23 +64,19 @@ export function BookingDetail({booking,close,edit,checkIn,checkout,invoice,pay,p
   </BookingDrawer>;
 }
 
-export function BookingCheckout({ booking, close, price, pay, issue, correcting, canManage = true, canMark = true, pastStay = false }: {
+export function BookingCheckout({ booking, close, price, pay, issue, correcting, canManage = true, pastStay = false }: {
   booking: Booking;
   close: () => void;
   price: () => void;
   pay: SavePayment;
-  issue: (marked: boolean) => void;
+  issue: () => void;
   correcting: boolean;
   canManage?: boolean;
-  canMark?: boolean;
   pastStay?: boolean;
 }) {
   const t = bookingTotals(booking);
   const { busy, retry } = useContext(BookingSaveContext);
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI'>(() => booking.payments.findLast(payment => !payment.reversed && payment.amount > 0)?.method ?? 'UPI');
-  const [markedChoice, setMarkedChoice] = useState<boolean>();
-  const defaultMarked = booking.payments.some(payment => payment.method === 'UPI' && !payment.reversed && payment.amount > 0) || (t.balance > 0 && paymentMethod === 'UPI');
-  const marked = markedChoice ?? booking.invoice?.markedForReview ?? defaultMarked;
   const [confirmed, setConfirmed] = useState(false);
   return <BookingDrawer title={pastStay ? 'Bill Past Stay' : correcting ? 'Correct Room Bill' : 'Checkout'} subtitle={booking.roomName + ' · ' + booking.guest.name} close={close} wide initialDirty={correcting} savedVersion={booking.payments.length}>
     <div className={styles.drawerContent}>
@@ -100,14 +96,13 @@ export function BookingCheckout({ booking, close, price, pay, issue, correcting,
               ? <p className={styles.warning}>Billing access is required to return the excess payment.</p>
               : <BookingPaymentFields key={booking.payments.length + ':' + t.balance} target={t.balance < 0 ? 'refund' : 'room'} due={Math.abs(t.balance)} save={pay} method={paymentMethod} onMethodChange={setPaymentMethod}/>}
           {t.needsReview && <p className={styles.warning}>Review the extra checkout charge under Extra Charges / Price Adjustment.</p>}
-          {canMark && <p><label><input type="checkbox" checked={marked} onChange={event => setMarkedChoice(event.target.checked)}/> Bill</label></p>}
           <p><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}/> {pastStay ? 'I confirm the guest completed this stay and I have checked the charges' : 'I have checked the stay and charges'}</label></p>
         </section>
       </div>
     </div>
     <div className={styles.drawerFooter}>
       <button className={styles.secondary} onClick={close}>Go back</button>
-      <button className={styles.primary} disabled={busy || Boolean(retry) || !confirmed || t.balance !== 0 || t.needsReview} onClick={() => issue(marked)}>{correcting ? 'Issue Corrected Bill' : 'Issue Room Bill'}</button>
+      <button className={styles.primary} disabled={busy || Boolean(retry) || !confirmed || t.balance !== 0 || t.needsReview} onClick={issue}>{correcting ? 'Issue Corrected Bill' : 'Issue Room Bill'}</button>
     </div>
   </BookingDrawer>;
 }

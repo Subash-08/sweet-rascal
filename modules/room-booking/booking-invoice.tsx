@@ -9,7 +9,7 @@ import type { Booking, InvoiceBusiness } from './booking-types';
 import { roomBookingInvoiceBusiness } from './invoice-business';
 import styles from './room-booking.module.css';
 
-const sampleBusiness: InvoiceBusiness = { gstin: '33AAACP1935C1Z0', phone: '+91 94437 00000', name: 'Sweet Rascal', address: '# 5, Lover’s Lane, Yercaud - 636 601\nShevaroyan Hills, Madras Presidency', footer: 'Always welcome to your second home. Gramercy!' };
+const sampleBusiness: InvoiceBusiness = { gstin: '', phone: '+91 94437 00000', name: 'Sweet Rascal', address: '# 5, Lover’s Lane, Yercaud - 636 601\nShevaroyan Hills, Madras Presidency', footer: 'Always welcome to your second home. Gramercy!' };
 const relationships = ['Solo', 'Family', 'Friends', 'Girl Friend / ’s', 'Companion'];
 const ratings = ['Super Friendly', 'Friendly', 'Unfriendly', 'Reserved', 'Arrogant', 'Pain in the Neck'];
 
@@ -114,7 +114,7 @@ export default function BookingInvoice({ booking, close, business = sampleBusine
         </table>
         <section className={styles.roomInvoiceClosing} data-invoice-closing>
           <div className={styles.invoiceSettlement}>
-            <div className={styles.invoiceWelcome}><p style={{ whiteSpace: 'pre-line' }}>{issuedBusiness.footer.replace(/\s+(Gramercy!)$/i, '\n$1')}</p><small>Com. Dr. Vishu Kaliappan · Signature Chef &amp; Recipe Creator</small></div>
+            <div className={styles.invoiceWelcome}><p style={{ whiteSpace: 'pre-line' }}>{issuedBusiness.footer.replace(/\s+(Gramercy!)$/i, '\n$1')}</p><small>Com. Dr. Vishu Kaliappan</small></div>
             <dl className={styles.invoiceTotals}>
               {rows.filter(([label, value]) => label !== 'Balance Due' || value !== 0).map(([label, value]) => <div key={label} data-emphasis={label === 'Grand Total' || undefined}><dt>{label === 'Amount Paid' ? <><span>Amount Paid</span><span className={styles.invoicePaymentChoices}>{['Cash', 'UPI'].map(method => <span key={method}>{method}<span className={styles.invoiceBox}>{b.payments.some(payment => payment.method === method && !payment.reversed && payment.amount > 0) ? '✓' : ''}</span></span>)}</span></> : label}</dt><dd>{money(value)}</dd></div>)}
             </dl>

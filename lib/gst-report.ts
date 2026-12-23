@@ -1,4 +1,4 @@
-import type { GstReview, Method } from './demo';
+import type { Method } from './demo';
 import type { BillStatus } from './history';
 
 export type GstBill = {
@@ -8,6 +8,7 @@ export type GstBill = {
   service: string;
   status: BillStatus;
   methods: Method[];
+  gstin: string;
   rate: number;
   taxable: number;
   cgst: number;
@@ -19,10 +20,9 @@ export type GstBill = {
   returned: number;
   returnedTax: number;
   version: number;
-  review?: GstReview | null;
-  reviewIncluded: boolean;
 };
 
-export type GstSummary = Pick<GstBill, 'taxable' | 'cgst' | 'sgst' | 'inclusive' | 'charged'> & { total: number; marked: number };
+export type GstSummary = Pick<GstBill, 'taxable' | 'cgst' | 'sgst' | 'inclusive' | 'charged'> & { total: number };
+export type GstRegistrationSummary = GstSummary & { gstin: string };
 
 export const gstPageSize = 20;

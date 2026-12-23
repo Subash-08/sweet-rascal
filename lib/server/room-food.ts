@@ -1,4 +1,5 @@
 import 'server-only';
+import { allocateInvoiceNumber } from './invoice-sequence';
 import { z } from 'zod';
 import { type Bill, type Visit, emptyVisit, serviceDay } from '../demo';
 import { visibleBill } from './bill-visibility';
@@ -203,14 +204,10 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       }
       account.business = { ...settings, taxRate: account.taxRate };
       const today = serviceDay();
-      const year = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 4 ? 1 : 0);
-      const series = String(year).slice(-2) + String(year + 1).slice(-2);
-      const sequence = await CounterModel.findByIdAndUpdate('invoice-' + series, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session }).lean();
-      if (sequence!.value > 999999) fail('Invoice series is full. Contact the owner.');
-      const id = 'SR' + series + '/' + String(sequence!.value).padStart(6, '0');
+      const id = await allocateInvoiceNumber('sweet-rascal', session, today);
       account.meals.forEach(item => { item.status = 'Food served'; });
       account.bill = roomInvoice(account, id);
-      if (action.gstReviewReason !== undefined) account.bill.gstReview = action.gstReviewReason === null ? null : { at: now, by: user.name, reason: action.gstReviewReason };
+      account.bill.gstReview = { at: now, by: user.name, reason: 'Automatically included' };
       await InvoiceModel.create([{ _id: id, orderId: account.id, date: account.bill.date, payload: clean(account.bill) }], { session });
       label = 'Room food bill issued'; detail = id;
     }

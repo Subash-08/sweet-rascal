@@ -40,7 +40,7 @@ export function ConnectedCustomerBills({ customerId, onBill }: { customerId: str
     action="View bill" actionLabel={'View bill ' + row.id} onOpen={() => onBill(row.id)} />} />;
 }
 
-type CustomerPage = { items: Guest[]; total: number; page: number; pageCount: number; pageSize: number };
+type CustomerPage = { items: Guest[]; total: number; page: number; pageCount: number; pageSize: number; archivedMatches?: number };
 
 function customerRequestMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.name !== 'AbortError' ? error.message : fallback;
@@ -155,6 +155,11 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
       <p className="customer-result-count" role="status">{loading ? 'Loading customers…' : error ? '' : data?.items.length ?
         `Showing ${(data.page - 1) * data.pageSize + 1}–${(data.page - 1) * data.pageSize + data.items.length} of ${data.total} ${trimmed ? 'matching ' : ''}${data.total === 1 ? 'customer' : 'customers'}` : '0 customers found'}</p>
       <div aria-busy={loading}>
+      {!loading && !error && !archived && Boolean(data?.archivedMatches) && <p className="hint">
+        {data!.archivedMatches} matching archived {data!.archivedMatches === 1 ? 'customer' : 'customers'}.
+        {archive ? <button type="button" className="text-button" onClick={() => navigate(query, 1, false, true)}>Show archived matches</button>
+          : ' Ask the owner to restore the matching customer.'}
+      </p>}
       {error ? <div><p className="error" role="alert">{error}</p><button className="btn secondary" onClick={() => setRetry(count => count + 1)}><RefreshCw size={16} aria-hidden="true" /> Try again</button></div> :
         loading ? <WorkspaceSkeleton label="Loading customers…" /> : data?.items.length ? <ul className="customer-directory-list" aria-label={archived ? 'Archived customers' : 'Active customers'}>{data.items.map(guest =>
           <li className="customer-list-row" key={guest.id} data-openable="" onClick={event => clickItem(event, opening ? undefined : () => void open(guest))}>

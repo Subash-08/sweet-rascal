@@ -27,6 +27,7 @@ export function mealSessionAt(time: string): string | undefined {
 }
 export const demoDay = '2026-11-13';
 export const timeZone = 'Asia/Kolkata';
+export const sweetRascalGstin = '33ABBPV9349P2ZS';
 export const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 export type PaymentReversal = { id: string; payment: Payment; date: string; at: string; reason: string; actor: string };
 export type Payment = { amount: number; method: Method; date: string; at?: string };
@@ -113,7 +114,7 @@ export function emptyVisit(role: Role, table = ''): Visit {
 
 const business: Business = {
   name: 'Sweet Rascal', address: '5 Lover’s Lane, Yercaud, Tamil Nadu 636601',
-  phone: '+91 94437 00000', gstin: '33ABBPV9349P2ZS',
+  phone: '+91 94437 00000', gstin: sweetRascalGstin,
   footer: 'Always welcome to your second home. Gramercy!', taxRate: 2.5, contactSync: true,
 };
 const dishes: Dish[] = [

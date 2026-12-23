@@ -2,14 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { rupees, serviceDay, timeZone } from '../lib/demo';
-import { dailyHeadline, dayOffset, type DailyReportResponse, type HistoryResponse, type HistoryRow } from '../lib/history';
+import { dailyHeadline, type DailyReportResponse, type HistoryResponse, type HistoryRow } from '../lib/history';
 import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client';
 import { Badge, DataTable, Field, Title, type Column } from './ui';
 import { TicketCard } from './ticket-card';
 import { WorkspaceSkeleton } from './workspace-skeleton';
 import { ReportTabs } from './report-tabs';
+import { ReportServiceOptions, reportServiceSelection } from './report-service-options';
+import { ReportDatePresets } from './report-date-presets';
+import { ReportFilterButton, ReportFilterDrawer } from './report-filter-drawer';
+
+type Filters = { from: string; to: string; service: string };
 
 type Detail = 'bills' | 'dishes' | 'payments' | 'refunds' | 'activity';
 type Format = 'xlsx' | 'csv' | 'pdf';
@@ -29,31 +34,47 @@ function validDay(day: string) {
 
 export function DailyReport({ refresh = 0, ...links }: Links & { refresh?: number }) {
   const params = useSearchParams();
-  const today = serviceDay(), requested = params.get('day') ?? today;
-  const day = validDay(requested) && requested <= today ? requested : today;
-  function selectDay(next: string) {
-    if (validDay(next) && next <= today) window.history.pushState(null, '', '/reports?' + new URLSearchParams({ tab: 'daily', day: next }));
+  const today = serviceDay();
+  const requested = params.get('day') ?? today;
+  const filters = { from: params.get('from') ?? requested, to: params.get('to') ?? requested, service: reportServiceSelection(params.get('service')) };
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const defaults = { from: today, to: today, service: 'all' };
+  const invalid = !validDay(filters.from) || !validDay(filters.to) || filters.from > filters.to || filters.to > today ||
+    (Date.parse(filters.to) - Date.parse(filters.from)) / 86_400_000 >= 366;
+  function apply(next: Filters) {
+    window.history.pushState(null, '', '/reports?' + new URLSearchParams({tab: 'daily', ...next}));
   }
   return <div className="connected-history">
-    <Title title="Daily Sales Dashboard" subtitle={dateFormat.format(new Date(day + 'T12:00:00Z')) + ' · IST'} />
+    <Title title="Sales Dashboard" subtitle={(filters.from === filters.to ? filters.from : filters.from + ' to ' + filters.to) + ' · IST'} />
     <section className="panel ch-filters" aria-label="Day-wise report filters">
-      <ReportTabs active="daily" from={day} to={day} />
-      <div className="daily-date">
-        <button className="btn secondary" type="button" onClick={() => selectDay(dayOffset(day, -1))} aria-label="Previous day"><ChevronLeft size={17} /></button>
-        <Field label="Report date"><input type="date" value={day} max={today} onChange={event => selectDay(event.target.value)} /></Field>
-        <button className="btn secondary" type="button" disabled={day >= today} onClick={() => selectDay(dayOffset(day, 1))} aria-label="Next day"><ChevronRight size={17} /></button>
-        <button className="text-button" type="button" disabled={day === today} onClick={() => selectDay(today)}>Today</button>
+      <ReportTabs active="daily" from={filters.from} to={filters.to} />
+      <div className="ch-range-bar ch-report-controls">
+        <ReportDatePresets today={today} from={filters.from} to={filters.to} onChange={range => apply({...filters, ...range})} onCustom={() => setFiltersOpen(true)} />
+        <Field label="Service"><select value={filters.service} onChange={event => apply({...filters, service: event.target.value})}>
+          <ReportServiceOptions />
+        </select></Field>
+        <ReportFilterButton chips={[]} open={filtersOpen} onClick={() => setFiltersOpen(true)} />
       </div>
+      {filtersOpen && <ReportFilterDrawer initial={filters} defaults={defaults} close={() => setFiltersOpen(false)}
+        apply={form => apply({...filters, from: String(form.get('from')), to: String(form.get('to')), service: String(form.get('service'))})}>{values =>
+        <div className="report-filter-dates">
+          <input type="hidden" name="service" value={values.service} />
+          <Field label="From (IST)"><input type="date" name="from" required max={today} defaultValue={values.from} /></Field>
+          <Field label="To (IST)"><input type="date" name="to" required max={today} defaultValue={values.to} /></Field>
+        </div>
+      }</ReportFilterDrawer>}
     </section>
-    <DailyResults key={day + ':' + refresh} day={day} {...links} />
+    {invalid ? <p role="alert">Choose a date range of up to 366 days ending today or earlier.</p>
+      : <DailyResults key={JSON.stringify([filters, refresh])} filters={filters} {...links} />}
   </div>;
 }
 
-function DailyResults({ day, ...links }: Links & { day: string }) {
+function DailyResults({ filters, ...links }: Links & { filters: Filters }) {
+  const query = new URLSearchParams(filters).toString();
   const [data, setData] = useState<DailyReportResponse>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [detail, setDetail] = useState<Detail>('dishes');
+  const [detail, setDetail] = useState<Detail>(filters.service === 'Room booking' ? 'bills' : 'dishes');
   const [format, setFormat] = useState<Format>('xlsx');
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState('');
@@ -62,13 +83,13 @@ function DailyResults({ day, ...links }: Links & { day: string }) {
     const session = lifetime.current;
     session.active = true;
     let current = true;
-    workspaceRequest('daily-report?' + new URLSearchParams({ day })).then((result: DailyReportResponse) => {
+    workspaceRequest('daily-report?' + query).then((result: DailyReportResponse) => {
       if (current) setData(result);
     }).catch((cause: unknown) => {
       if (current) setError(cause instanceof Error ? cause.message : 'Could not load the day-wise report.');
     });
     return () => { current = false; session.active = false; };
-  }, [day, retry]);
+  }, [query, retry]);
 
   async function download() {
     const session = lifetime.current;
@@ -77,8 +98,8 @@ function DailyResults({ day, ...links }: Links & { day: string }) {
     setExportBusy(true);
     setExportError('');
     try {
-      await downloadWorkspaceFile('daily-report-export?' + new URLSearchParams({ day, format }),
-        `Sweet-Rascal-Day-wise-${day}.${format}`, () => session.active);
+      await downloadWorkspaceFile('daily-report-export?' + new URLSearchParams({ ...filters, format }),
+        `Sweet-Rascal-Day-wise-${filters.from}-${filters.to}.${format}`, () => session.active);
     } catch (cause) {
       if (session.active) setExportError(cause instanceof Error ? cause.message : 'Could not download the report.');
     } finally {
@@ -106,7 +127,7 @@ function DailyResults({ day, ...links }: Links & { day: string }) {
           <strong>{index + 1}. {dish.name}</strong>
           <span className="daily-track" aria-hidden="true"><span style={{ width: `${100 * dish.quantity / topDishes[0].quantity}%` }} /></span>
           <span className="daily-rank-value">{dish.quantity} sold · {money(dish.subtotal)}</span>
-        </li>)}</ol> : <p className="ch-hint">No dishes sold on this day.</p>}
+        </li>)}</ol> : <p className="ch-hint">No dishes sold in this period.</p>}
       </section>
       <section className="panel daily-card" aria-label="Payment collection">
         <div className="daily-card-heading"><div><h2>Payment collection</h2><p>By payment date, after payment reversals</p></div></div>
@@ -130,23 +151,22 @@ function DailyResults({ day, ...links }: Links & { day: string }) {
       </div>
       <div className="chips daily-record-views" aria-label="Day record views">{details.map(view => <button className={view.id === detail ? 'active' : ''} aria-pressed={view.id === detail} type="button" key={view.id} onClick={() => setDetail(view.id)}>{view.label}</button>)}</div>
       {exportError && <p className="error" role="alert">{exportError}</p>}
-      {detail === 'dishes' ? <DataTable rows={dishes} search={row => row.name} placeholder="Find a dish…" empty="No dishes sold on this day" columns={[
-        { label: 'Date (IST)', render: () => dateFormat.format(new Date(day + 'T12:00:00Z')) },
+      {detail === 'dishes' ? <DataTable rows={dishes} search={row => row.name} placeholder="Find a dish…" empty="No dishes sold in this period" columns={[
         { label: 'Dish', render: row => row.name }, { label: 'Quantity sold', numeric: true, render: row => row.quantity },
         { label: 'Dish sales', numeric: true, render: row => money(row.subtotal) },
-      ]} /> : <DailyHistory key={detail} day={day} resource={detail} firstPage={data[detail]} {...links} />}
+      ]} /> : <DailyHistory key={detail} filters={filters} resource={detail} firstPage={data[detail]} {...links} />}
     </section>
     <section className="panel daily-services" aria-label="Sales and service breakdown">
       <p><strong>GST included</strong><span>{money(bills.summary.gst)}</span></p>
       <p><strong>Refunds returned</strong><span>{money(refunds.summary.amount)}</span></p>
       <p><strong>Net sales after refunds</strong><span>{money(bills.summary.sales - refunds.summary.salesAmount)}</span></p>
-      {services.map(service => <p key={service.kind}><strong>{service.kind}</strong><span>{service.bills} {service.bills === 1 ? 'bill' : 'bills'}{['Parcel', 'Room booking'].includes(service.kind) ? '' : ` · ${service.guests} ${service.guests === 1 ? 'guest' : 'guests'}`}</span></p>)}
+      {services.map(service => <p key={service.kind}><strong>{service.kind}</strong><span>{money(service.sales)} · GST {money(service.gst)} · {service.bills} {service.bills === 1 ? 'bill' : 'bills'}{['Parcel', 'Room booking'].includes(service.kind) ? '' : ` · ${service.guests} ${service.guests === 1 ? 'guest' : 'guests'}`}</span></p>)}
     </section>
   </>;
 }
 
-function DailyHistory({ day, resource, firstPage, onBill, onOrder }: Links & {
-  day: string; resource: Exclude<Detail, 'dishes'>; firstPage: HistoryResponse;
+function DailyHistory({ filters, resource, firstPage, onBill, onOrder }: Links & {
+  filters: Filters; resource: Exclude<Detail, 'dishes'>; firstPage: HistoryResponse;
 }) {
   const [current, setCurrent] = useState({ page: 1, data: firstPage });
   const [busy, setBusy] = useState(false);
@@ -167,7 +187,7 @@ function DailyHistory({ day, resource, firstPage, onBill, onOrder }: Links & {
     setBusy(true);
     setError('');
     try {
-      const next: HistoryResponse = await workspaceRequest('history?' + new URLSearchParams({ resource, from: day, to: day, [direction]: cursor }));
+      const next: HistoryResponse = await workspaceRequest('history?' + new URLSearchParams({ resource, ...filters, [direction]: cursor }));
       if (next.items.length) setCurrent({ page: page + (direction === 'after' ? 1 : -1), data: next });
       else setError('These records changed. Refresh the report to update the list.');
     } catch (cause) {
@@ -176,7 +196,7 @@ function DailyHistory({ day, resource, firstPage, onBill, onOrder }: Links & {
   }
   const columns: Column<HistoryRow>[] = [
     { label: billRows ? 'Bill' : 'Reference', render: row => { const link = reference(row); return link ? <button type="button" className="text-button" onClick={link.open} aria-label={link.label + ' ' + link.id}>{link.id}</button> : '—'; } },
-    { label: 'Time (IST)', render: displayTime }, { label: 'Guest', render: row => row.guest || 'Walk-in guest' },
+    { label: 'Date & time (IST)', render: row => dateFormat.format(new Date(row.date + 'T12:00:00Z')) + ' · ' + displayTime(row) }, { label: 'Guest', render: row => row.guest || 'Walk-in guest' },
     { label: 'Service', render: row => row.kind },
     activityRows ? { label: 'Action', render: row => <>{row.action || '—'}{row.detail && <div>{row.detail}</div>}</> }
       : { label: billRows ? 'Bill total' : 'Amount', numeric: true, render: row => money(billRows ? row.total : row.amount) },
@@ -186,10 +206,10 @@ function DailyHistory({ day, resource, firstPage, onBill, onOrder }: Links & {
   ];
   return <div className="daily-records" aria-busy={busy}>
     {error && <p className="error" role="alert">{error}</p>}
-    <DataTable columns={columns} rows={data.items} pageSize={data.pageSize} openRow={row => reference(row)?.open} empty={`No ${resource} recorded on this day`} mobileCard={row => {
+    <DataTable columns={columns} rows={data.items} pageSize={data.pageSize} openRow={row => reference(row)?.open} empty={`No ${resource} recorded in this period`} mobileCard={row => {
       const link = reference(row);
       return <TicketCard reference={link?.id || row.id} guest={row.guest || 'Walk-in guest'}
-        context={[displayTime(row), row.kind, row.paymentType, row.reason, row.actor, row.detail].filter(Boolean).join(' · ')}
+        context={[row.date, displayTime(row), row.kind, row.paymentType, row.reason, row.actor, row.detail].filter(Boolean).join(' · ')}
         status={<Badge>{row.status || row.method || row.action || 'Recorded'}</Badge>}
         amount={activityRows ? undefined : <strong>{money(billRows ? row.total : row.amount)}</strong>}
         action={link?.label} onOpen={link?.open} />;

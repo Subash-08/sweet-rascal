@@ -3,7 +3,6 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, Check, ClipboardList, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
 import { hasPendingPayment } from '../lib/payment-retry';
-import { GstReviewField } from './gst-review';
 import { type Database, type Discount, type Line, type Method, type Payment, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
@@ -170,6 +169,7 @@ export function OrderEditor({
   }, [connected, prefillGuestId]);
 
   function validate(action: ProgressAction | 'checkout', arrive: boolean) {
+    if ((action === 'ready' || action === 'checkout') && total + (order.tip ?? 0) <= 0) return 'Add dishes with a total above ₹0 before billing.';
     if (!Number.isFinite(advanceAmount)) return 'Enter a valid advance amount with up to two decimal places.';
     if (action === 'draft' && (!order.id || order.status === 'Draft' || order.status === 'Upcoming')) return;
     if (!parcel) {
@@ -428,10 +428,11 @@ export function OrderEditor({
           {order.status === 'Open' && order.id && !order.guestLeftAt && <>
             {outstandingDishes && <button className="btn secondary" onClick={() => submit('served')}>{parcel ? 'Mark packed' : 'Mark food served'}</button>}
           </>}
-          <button className="btn primary" onClick={() => submit(onProgress && !order.readyForBilling && !atBillingDesk ? 'ready' : 'checkout')}>
+          <button className="btn primary" disabled={total + (order.tip ?? 0) <= 0} onClick={() => submit(onProgress && !order.readyForBilling && !atBillingDesk ? 'ready' : 'checkout')}>
             {openingCheckout ? 'Opening checkout…' : onProgress && !order.readyForBilling && !atBillingDesk ? 'Send to billing desk' : 'Checkout'} <ArrowRight size={16} />
           </button>
         </div>
+        {total + (order.tip ?? 0) <= 0 && <p className="hint">Add dishes with a total above ₹0 before sending this order for billing.</p>}
         {openingCheckout && <span className="sr-only" role="status">Opening checkout…</span>}
         {order.status === 'Open' && order.id && !order.guestLeftAt && due > 0 && <details className="ow-departure-exception">
           <summary>Unpaid departure</summary>
@@ -539,7 +540,7 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
   taxRate: number;
   manageBilling: boolean;
   close: () => void;
-  complete: (payments: Payment[], gstReviewReason?: string | null) => SaveResult;
+  complete: (payments: Payment[]) => SaveResult;
   connected?: boolean;
   onPayment: (action?: { type: 'payment'; amount: number; method: Method } | { type: 'reverse-payment'; index: number; reason: string }) => Promise<Payment[]>;
   onDiscountChange: (input?: Pick<Discount, 'kind' | 'value' | 'reason'>) => SaveResult;
@@ -554,7 +555,6 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
   const [recovery, setRecovery] = useState(() => Boolean(connected && hasPendingPayment(order.id)));
   const [removeIndex, setRemoveIndex] = useState<number>();
   const [priceLine, setPriceLine] = useState<Line>();
-  const [gstReviewOverride, setGstReviewOverride] = useState<{ reason?: string }>();
   const [discountEditor, setDiscountEditor] = useState(false);
   const issueLock = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -572,9 +572,6 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
   const staleDiscount = Boolean(order.discount && order.discount.subtotal !== subtotal);
   const discountBlocked = Boolean(order.discount?.pending || staleDiscount);
   const remaining = billTotal + (order.tip ?? 0) - (order.advance?.amount ?? 0) - paid;
-  const defaultGstReview = payments.some(payment => payment.method === 'UPI' && payment.amount > 0) ||
-    order.advance?.method === 'UPI' && order.advance.amount > 0 || remaining > 0 && method === 'UPI';
-  const gstReviewReason = gstReviewOverride ? gstReviewOverride.reason : defaultGstReview ? '' : undefined;
   const enteredAmount = amount.trim() ? parseMoney(amount) : 0;
   const overpayment = enteredAmount > remaining;
   const cashChange = method === 'Cash' && overpayment;
@@ -602,7 +599,7 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
     if (!canIssue || issueLock.current) return;
     issueLock.current = true;
     setIssuing(true);
-    const success = await persist(() => complete(payments, gstReviewOverride ? gstReviewReason ?? null : gstReviewReason));
+    const success = await persist(() => complete(payments));
     setIssuing(false);
     if (!success) {
       issueLock.current = false;
@@ -645,7 +642,6 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
             const Icon = methodIcons[name];
             return <button key={name} type="button" aria-pressed={method === name}
               className={method === name ? 'selected' : ''} onClick={() => {
-                if (method !== name) setGstReviewOverride(undefined);
                 setMethod(name);
               }}><Icon size={19} />{name}</button>;
           })}
@@ -659,7 +655,6 @@ export function Checkout({ order, taxRate, manageBilling, close, complete, onPay
           ? 'Give ' + rupees(enteredAmount - remaining, true) + ' back in change. Only the balance due will be recorded.'
           : 'The amount exceeds the balance by ' + rupees(enteredAmount - remaining, true) + '. Correct the amount before recording it.'}</p>}
       </form>}
-      <GstReviewField reason={gstReviewReason} onChange={reason => setGstReviewOverride({ reason })} />
       {order.kind === 'Dine-in' && order.table && !order.guestLeftAt && <p className="hint">Issuing the paid bill automatically frees the dining table.</p>}
       {remaining < 0 && <p className="error" role="alert">Recorded amount exceeds the bill by {rupees(-remaining, true)}. Correct the payments or advance before issuing.</p>}
       {invalidOrder && <p className="error" role="alert">Add dishes and select a dining table for dine-in before issuing the bill.</p>}

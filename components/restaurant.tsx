@@ -31,6 +31,7 @@ import { hasPendingPayment, hasPendingRefund, submitPayment, submitRefund } from
 import { RefundDialog } from './refund-dialog';
 import { ConnectedHistory } from './connected-history';
 import { ConnectedOverview } from './connected-overview';
+import { InvoiceSequenceSettings } from './invoice-sequence-settings';
 
 const storageKey = 'sweet-rascal-prototype-v1';
 const RoomGuestFood = dynamic(() => import('./room-guest-food').then(module => module.RoomGuestFood), {
@@ -551,6 +552,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
   async function progress(visit: Visit, action: 'taken' | 'served' | 'left' | 'ready' | 'draft') {
     const now = new Date().toISOString();
     if (action !== 'draft' && !visit.items.length) return 'Add a dish first.';
+    if (action === 'ready' && payable(visit, database.business.taxRate) <= 0) return 'Add dishes with a total above ₹0 before sending to the billing desk.';
     const updated = { ...visit };
     if (action === 'draft' && !visit.id) updated.status = 'Draft';
     if (action === 'taken') { updated.status = 'Open'; updated.takenAt ??= now; }
@@ -575,6 +577,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     setMessage(labels[action] + '.');
   }
   async function startCheckout(visit: Visit) {
+    if (payable(visit, database.business.taxRate) <= 0) return 'The bill total must be above ₹0.';
     const error = visitError(visit, true);
     if (error) return error;
     if (connected && pathname !== '/bills') router.prefetch('/bills');
@@ -637,7 +640,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     setCheckout(saved);
     setDetail({ kind: 'order', order: saved });
   }
-  async function completeBill(payments: Payment[], gstReviewReason?: string | null) {
+  async function completeBill(payments: Payment[]) {
     if (!checkout || issueLock.current) return 'The bill has already been processed.';
     const error = visitError(checkout, true);
     if (error) return error;
@@ -646,7 +649,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     issueLock.current = true;
     if (connected) {
       try {
-        const result = await requestMutation('orders', { type: 'issue', order: { ...checkout, payments }, gstReviewReason, action: 'Checkout completed' });
+        const result = await requestMutation('orders', { type: 'issue', order: { ...checkout, payments }, action: 'Checkout completed' });
         const bill = result.bill as Bill;
         update(state => ({ ...state, orders: putOrder(state, result.order), bills: [bill, ...state.bills.filter(item => item.id !== bill.id)] }));
         if (result.freshInvoice) {
@@ -666,7 +669,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
       order.events!.push(event('Guest departure recorded at checkout'));
     }
     const bill: Bill = { id, order, date: serviceDay(), time: localTime(), payments, taxRate: order.taxRate ?? database.business.taxRate, business: { ...database.business }, tableName: order.table ? tableName(database, order.table) : undefined,
-      ...(gstReviewReason !== undefined && { gstReview: gstReviewReason === null ? null : { at: now, by: userName, reason: gstReviewReason.trim() } }) };
+      gstReview: { at: now, by: userName, reason: 'Automatically included' } };
     update(state => ({ ...state, orders: putOrder(state, order), bills: [bill, ...state.bills] }));
     setCheckout(undefined); viewBill(bill); setMessage('Bill ' + id + ' issued.');
   }
@@ -854,6 +857,7 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
             return result.business;
           } : undefined} />
           <div className="settings-tools">
+            {connected && <InvoiceSequenceSettings />}
             <InvoiceBackPrint />
             <GoogleContactsAccess ownerView manageLabels />
             {device}

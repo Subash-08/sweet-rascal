@@ -289,12 +289,20 @@ export async function historyPage(params: URLSearchParams, user: WorkspaceUser):
     ...(paymentBreakdown ? { paymentMethods: result[0]?.paymentMethods ?? [] } : {}) };
 }
 
-export async function dailyReport(day: string, user: WorkspaceUser): Promise<DailyReportResponse> {
+function dailyReportFilters(params: URLSearchParams, user: WorkspaceUser) {
+  const day = params.get('day') || serviceDay();
+  const value = filters(new URLSearchParams({ resource: 'sales', from: params.get('from') ?? day,
+    to: params.get('to') ?? day, service: params.get('service') ?? 'all' }), user);
+  if (value.to > serviceDay()) throw new ApiError(400, 'Choose today or an earlier date.');
+  return value;
+}
+
+export async function dailyReport(params: URLSearchParams, user: WorkspaceUser): Promise<DailyReportResponse> {
   if (user.role !== 'Owner') throw new ApiError(403, 'Owner access is required for reports.');
-  if (!validDay(day) || day > serviceDay()) throw new ApiError(400, 'Choose today or an earlier date.');
-  const load = (resource: HistoryResource) => historyPage(new URLSearchParams({ resource, from: day, to: day,
+  const { from, to, service } = dailyReportFilters(params, user);
+  const load = (resource: HistoryResource) => historyPage(new URLSearchParams({ resource, from, to, service,
     ...(resource === 'payments' ? { methodTotals: '1' } : {}) }), user);
-  const invoiceFilters = filters(new URLSearchParams({ resource: 'sales', from: day, to: day }), user);
+  const invoiceFilters = filters(new URLSearchParams({ resource: 'sales', from, to, service }), user);
   const [bills, payments, refunds, activity, [breakdown]] = await Promise.all([
     load('bills'), load('payments'), load('refunds'), load('activity'),
     InvoiceModel.aggregate<Pick<DailyReportResponse, 'dishes' | 'services'> & { average: { amount: number }[] }>([
@@ -312,9 +320,9 @@ export async function dailyReport(day: string, user: WorkspaceUser): Promise<Dai
           { $project: { _id: 0, id: '$_id', name: '$_id', quantity: 1, subtotal: 1 } },
         ],
         services: [
-          { $group: { _id: { $ifNull: ['$payload.order.kind', 'Dine-in'] }, bills: { $sum: 1 }, guests: { $sum: guestsPerBill } } },
+          { $group: { _id: { $ifNull: ['$payload.order.kind', 'Dine-in'] }, bills: { $sum: 1 }, guests: { $sum: guestsPerBill }, sales: { $sum: '$_sales' }, gst: { $sum: { $multiply: ['$_tax', 2] } } } },
           { $sort: { _id: 1 } },
-          { $project: { _id: 0, kind: '$_id', bills: 1, guests: 1 } },
+          { $project: { _id: 0, kind: '$_id', bills: 1, guests: 1, sales: 1, gst: 1 } },
         ],
       } },
     ]).option({ maxTimeMS: 15000 }),
@@ -482,46 +490,44 @@ export async function exportHistory(params: URLSearchParams, user: WorkspaceUser
   return csvResponse(filename, columns.header, rows(), signal);
 }
 
-export async function exportDailyReport(day: string, format: string, user: WorkspaceUser, signal: AbortSignal) {
+export async function exportDailyReport(params: URLSearchParams, format: string, user: WorkspaceUser, signal: AbortSignal) {
   if (!['csv', 'xlsx', 'pdf'].includes(format)) throw new ApiError(400, 'Choose CSV, Excel or PDF.');
-  const data = await dailyReport(day, user);
-  const headers = ['Section', 'Reference', 'Time (IST)', 'Guest, dish or metric', 'Service', 'Status or method', 'Count', 'Sales or amount (INR)', 'GST (INR)', 'Total (INR)', 'Notes'];
+  const { from, to, service } = dailyReportFilters(params, user);
+  const period = from === to ? from : from + ' to ' + to;
+  const data = await dailyReport(params, user);
+  const headers = ['Section', 'Date (IST)', 'Reference', 'Time (IST)', 'Guest, dish or metric', 'Service', 'Status or method', 'Count', 'Sales or amount (INR)', 'GST (INR)', 'Total (INR)', 'Notes'];
   async function* rows() {
     const sales = data.bills.summary, refunds = data.refunds.summary;
-    for (const item of dailyHeadline(data)) yield ['Overview', '', '', item.label, '', '', item.currency ? '' : item.value,
+    for (const item of dailyHeadline(data)) yield ['Overview', period, '', '', item.label, '', '', item.currency ? '' : item.value,
       item.currency ? item.value / 100 : '', item.label === 'Sales incl. GST' ? sales.gst / 100 : '', '', item.detail];
-    yield ['Overview', '', '', 'Net sales after refunds', '', '', '', (sales.sales - refunds.salesAmount) / 100];
-    yield ['Overview', '', '', 'Payments recorded', '', '', data.payments.total, data.payments.summary.amount / 100];
-    yield ['Overview', '', '', 'Refunds returned', '', '', data.refunds.total, refunds.amount / 100, refunds.taxAmount / 100];
-    yield ['Overview', '', '', 'Activity entries', '', '', data.activity.total];
-    for (const { method, amount } of data.paymentCollection) yield ['Collection', '', '', 'Payment collection', '', method, '', amount / 100];
-    for (const service of data.services) yield ['Service', '', '', service.kind, '', '', service.bills, '', '', '', `${service.guests} guests`];
-    for (const dish of data.dishes) yield ['Dish', '', '', dish.name, '', '', dish.quantity, dish.subtotal / 100, '', '', 'Before discounts and GST'];
+    yield ['Overview', period, '', '', 'Net sales after refunds', '', '', '', (sales.sales - refunds.salesAmount) / 100];
+    yield ['Overview', period, '', '', 'Payments recorded', '', '', data.payments.total, data.payments.summary.amount / 100];
+    yield ['Overview', period, '', '', 'Refunds returned', '', '', data.refunds.total, refunds.amount / 100, refunds.taxAmount / 100];
+    yield ['Overview', period, '', '', 'Activity entries', '', '', data.activity.total];
+    for (const { method, amount } of data.paymentCollection) yield ['Collection', period, '', '', 'Payment collection', '', method, '', amount / 100];
+    for (const service of data.services) yield ['Service', period, '', '', service.kind, '', '', service.bills, service.sales / 100, service.gst / 100, '', `${service.guests} guests`];
+    for (const dish of data.dishes) yield ['Dish', period, '', '', dish.name, '', '', dish.quantity, dish.subtotal / 100, '', '', 'Before discounts and GST'];
     const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     for (const resource of ['bills', 'payments', 'refunds', 'activity'] as const) {
-      const value = filters(new URLSearchParams({ resource, from: day, to: day }), user);
+      const value = filters(new URLSearchParams({ resource, from, to, service }), user);
       const cursor = modelFor(resource).aggregate<CursorRow>([...pipelineFor(value), { $sort: { _key: -1, id: -1 } }])
         .option({ maxTimeMS: 45000, allowDiskUse: true }).cursor({ batchSize: 100 });
       try {
         for await (const row of cursor) {
           const time = row.at && Number.isFinite(Date.parse(row.at)) ? formatter.format(new Date(row.at)) : row.time ?? '';
-          if (resource === 'bills') yield ['Bill', row.id, time, row.guest, row.kind, row.status, '', (row.sales ?? 0) / 100, (row.gst ?? 0) / 100, (row.total ?? 0) / 100];
-          else if (resource === 'activity') yield ['Activity', row.orderId, time, row.guest, row.kind, row.action, '', '', '', '', [row.actor, row.detail].filter(Boolean).join(' / ')];
-          else yield [resource === 'payments' ? 'Payment' : 'Refund', row.billId || row.orderId, time, row.guest, row.kind,
+          if (resource === 'bills') yield ['Bill', row.date, row.id, time, row.guest, row.kind, row.status, '', (row.sales ?? 0) / 100, (row.gst ?? 0) / 100, (row.total ?? 0) / 100];
+          else if (resource === 'activity') yield ['Activity', row.date, row.orderId, time, row.guest, row.kind, row.action, '', '', '', '', [row.actor, row.detail].filter(Boolean).join(' / ')];
+          else yield [resource === 'payments' ? 'Payment' : 'Refund', row.date, row.billId || row.orderId, time, row.guest, row.kind,
             [row.method, row.paymentType].filter(Boolean).join(' / '), '', (row.amount ?? 0) / 100, row.taxAmount === undefined ? '' : row.taxAmount / 100, '', row.reason];
         }
       } finally { await cursor.close(); }
     }
   }
-  async function* datedRows() {
-    for await (const [section, ...rest] of rows()) yield [section, day, ...rest];
-  }
-  const filename = 'Sweet-Rascal-Day-wise-' + day;
-  const datedHeaders = [headers[0], 'Date (IST)', ...headers.slice(1)];
-  if (format === 'xlsx') return xlsxResponse(filename, datedHeaders, datedRows(), signal, 'Day-wise report');
+  const filename = 'Sweet-Rascal-Day-wise-' + from + '-' + to;
+  if (format === 'xlsx') return xlsxResponse(filename, headers, rows(), signal, 'Day-wise report');
   if (format === 'pdf') {
     const [{ reportPdf }, { drawDailyCover }] = await Promise.all([import('./report-pdf'), import('./daily-report-cover')]);
-    return reportPdf(filename, 'Sweet Rascal | Daily sales details', day + ' (IST)', headers, rows(), signal, pdf => drawDailyCover(pdf, day, data));
+    return reportPdf(filename, 'Sweet Rascal | Daily sales details', period + ' (IST) · ' + (service === 'all' ? 'All services' : service), headers, rows(), signal, pdf => drawDailyCover(pdf, from, data, to));
   }
-  return csvResponse(filename, datedHeaders, datedRows(), signal);
+  return csvResponse(filename, headers, rows(), signal);
 }

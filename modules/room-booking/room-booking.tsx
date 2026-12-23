@@ -18,7 +18,7 @@ import styles from './room-booking.module.css';
 
 type View = 'Calendar'|'Rooms'|'Bookings'|'Room setup';
 type Panel = 'detail'|'form'|'checkout'|'payment'|'price'|'invoice'|'room'|'cancel'|'reverse';
-type BookingCommand = { requestId:string; booking?:Booking; room?:Room; issue?:boolean; marked?:boolean; expectedRevision?:number; pastStay?:true };
+type BookingCommand = { requestId:string; booking?:Booking; room?:Room; issue?:boolean; expectedRevision?:number; pastStay?:true };
 type BookingResult = { booking?:Booking; room?:Room };
 export default function RoomBooking({initial,today,connected=false}:{initial:BookingPreviewData;today:string;connected?:boolean}) {
   const [data,setData]=useState(initial);
@@ -165,12 +165,12 @@ export default function RoomBooking({initial,today,connected=false}:{initial:Boo
       t.balance<0?'Payment returned':'Payment recorded',why,done,billingPastStay);
   }
   function sub(next:Panel,back:Panel='detail'){setParent(back);setPanel(next);setReason('');setReturned(false);setSaveError('')}
-  function issue(marked:boolean){
+  function issue(){
     if(!selected||!t||t.balance!==0||t.needsReview)return;
     const {invoice:previous,...record}=selected;
     const settled:Booking={...record,status:'Checked out',actualOut:pastStay||previous?record.actualOut:localNow(),events:[...record.events,{id:crypto.randomUUID(),at:new Date().toISOString(),text:pastStay?'Past stay bill issued':previous?'Room bill corrected':'Room bill issued'}]};
-    if(!connected) settled.invoice={id:previous?.id??'ROOM-DEMO-'+selected.id.slice(-6),issuedAt:previous?.issuedAt??new Date().toISOString(),version:(previous?.version??0)+1,markedForReview:marked,booking:structuredClone(settled)};
-    persist({booking:settled,expectedRevision:selected.revision,issue:true,marked,pastStay:pastStay?true:undefined},()=>{setCorrection(undefined);setPanel('invoice');setNotice('Room bill issued.')});
+    if(!connected) settled.invoice={id:previous?.id??'ROOM-DEMO-'+selected.id.slice(-6),issuedAt:previous?.issuedAt??new Date().toISOString(),version:(previous?.version??0)+1,markedForReview:true,booking:structuredClone(settled)};
+    persist({booking:settled,expectedRevision:selected.revision,issue:true,pastStay:pastStay?true:undefined},()=>{setCorrection(undefined);setPanel('invoice');setNotice('Room bill issued.')});
   }
   const matches=data.bookings.filter(b=>(status==='All'||b.status===status)&&(b.id+' '+b.roomName+' '+b.guest.name+' '+b.guest.phone).toLowerCase().includes(query.toLowerCase())).sort((a,b)=>b.checkIn.localeCompare(a.checkIn));
   const displayed=connected?listedIds.map(id=>data.bookings.find(item=>item.id===id)).filter((item):item is Booking=>Boolean(item)):matches.slice((page-1)*10,page*10);
@@ -195,7 +195,7 @@ export default function RoomBooking({initial,today,connected=false}:{initial:Boo
   </div>
   {panel==='form'&&<BookingForm key={selectedId||roomId} data={data} initial={selected} connected={connected} role={role} sync={business?.contactSync} canManage={canManage} from={formDates.from} to={formDates.to} roomId={roomId} close={()=>selected?setPanel('detail'):close()} save={b=>{update(b,undefined,undefined,()=>{setPanel('detail');setNotice('Booking saved.')})}}/>}
   {panel==='detail'&&selected&&<BookingDetail booking={selected} pastStay={pastStay} canManage={canManage} close={close} edit={()=>setPanel('form')} checkIn={()=>{update({...selected,status:'Checked in',actualIn:localNow()},'Guest checked in',undefined,()=>setNotice('Guest checked in.'))}} checkout={()=>setPanel('checkout')} invoice={()=>setPanel('invoice')} price={()=>sub('price')} pay={()=>sub('payment')} cancel={()=>sub('cancel')} reverse={p=>{setReversal(p);sub('reverse')}} correct={()=>{setCorrection(structuredClone(selected));setPanel('checkout')}}/>}
-  {panel==='checkout'&&selected&&<BookingCheckout booking={selected} pastStay={pastStay} canManage={canManage} canMark={role==="Owner"} close={()=>{setCorrection(undefined);setPanel('detail')}} correcting={Boolean(correction)} price={()=>sub('price','checkout')} pay={(amount,method,why)=>recordPayment(amount,method,why)} issue={issue}/>}
+  {panel==='checkout'&&selected&&<BookingCheckout booking={selected} pastStay={pastStay} canManage={canManage} close={()=>{setCorrection(undefined);setPanel('detail')}} correcting={Boolean(correction)} price={()=>sub('price','checkout')} pay={(amount,method,why)=>recordPayment(amount,method,why)} issue={issue}/>}
   {panel==='price'&&selected&&<RoomPrice booking={selected} close={()=>setPanel(parent)} save={(b,why)=>{update(b,'Price adjusted',why,()=>setPanel(parent),pastStay&&parent==='checkout')}}/>}
   {panel==='payment'&&selected&&t&&<BookingPayment target={t.balance<0?'refund':selected.status==='Confirmed'?'advance':'room'} due={Math.abs(t.balance)} close={()=>setPanel(parent)} save={(amount,method,why)=>{recordPayment(amount,method,why,()=>setPanel(parent))}}/>}
   {panel==='invoice'&&selected&&<BookingInvoice booking={selected} business={business} close={()=>setPanel('detail')}/>}

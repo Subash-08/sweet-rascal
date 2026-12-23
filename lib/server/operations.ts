@@ -1,4 +1,5 @@
 import 'server-only';
+import { allocateInvoiceNumber } from './invoice-sequence';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { visibleBill } from './bill-visibility';
@@ -7,7 +8,7 @@ import type { ClientSession } from 'mongoose';
 import { ApiError, type WorkspaceUser } from './auth';
 import { connectDatabase } from './database';
 import { AuditModel, BusinessModel, CatalogModel, CounterModel, CustomerModel, InvoiceModel, OrderModel, RefundModel, RoomCommandModel, UserModel, ensureReadIndexes } from './models';
-import { catalogDishTypes, discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sessions, sumPayments, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
+import { catalogDishTypes, discountAmount, occupiesTable, payable, refundableBalance, serviceDay, sessions, sumPayments, sweetRascalGstin, totals, visitTotals, type Bill, type Business, type Database, type Refund, type Visit } from '../demo';
 import { parseContactPhone } from '../phone';
 import { customerBillDetailsDiffer } from '../bill-visit-details';
 import { roomBillItemGroups } from '../room-food-preview';
@@ -86,8 +87,8 @@ export async function catalog(session?: ClientSession) {
 export async function business(session?: ClientSession): Promise<Business> {
   const value = await BusinessModel.findById('restaurant').session(session ?? null).lean();
   if (!value) throw new ApiError(409, 'Save the restaurant settings first.');
-  const { name, address, phone, gstin, footer, taxRate, contactSync, staffDiscountLimit, revision } = value;
-  return { name, address, phone, gstin, footer, taxRate, contactSync, staffDiscountLimit, revision };
+  const { name, address, phone, footer, taxRate, contactSync, staffDiscountLimit, revision } = value;
+  return { name, address, phone, gstin: sweetRascalGstin, footer, taxRate, contactSync, staffDiscountLimit, revision };
 }
 export async function operationsVersion() {
   const counter = await CounterModel.findById('operations').select('value').lean();
@@ -262,6 +263,10 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
     if (issuing && (value.discount.pending || value.discount.subtotal !== subtotal)) throw new ApiError(400, 'Review and approve the discount before issuing.');
   }
   const paid = sumPayments(value.payments ?? []) + (value.advance?.amount ?? 0);
+  if (payable(value, value.taxRate) <= 0) {
+    if (issuing || value.readyForBilling && !previous?.readyForBilling) throw new ApiError(400, 'The bill total must be above ₹0 before sending for billing or issuing.');
+    value.readyForBilling = false;
+  }
   if (!Number.isSafeInteger(subtotal) || subtotal > 999_999_999 || paid > payable(value, value.taxRate)) throw new ApiError(400, 'Recorded payments exceed the bill. Correct the payments or advance first.');
   if (issuing && (!value.items.length || paid !== payable(value, value.taxRate))) throw new ApiError(400, 'Add dishes and record the full balance before issuing.');
   if (issuing && value.taxRate > 0 && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(settings.gstin)) throw new ApiError(400, 'The owner must save a valid GSTIN before issuing a taxable bill.');
@@ -362,11 +367,8 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
     let bill: Bill | undefined;
     if (command.type === 'issue' && billingContext) {
       const { settings, menu } = billingContext;
-      const day = serviceDay(), year = Number(day.slice(0, 4)) - (Number(day.slice(5, 7)) < 4 ? 1 : 0);
-      const series = String(year).slice(2) + String(year + 1).slice(2);
-      const counter = await CounterModel.findByIdAndUpdate('invoice-' + series, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session }).lean();
-      if (counter!.value > 999999) throw new ApiError(409, 'Invoice series is full. Contact the owner.');
-      const id = 'SR' + series + '/' + String(counter!.value).padStart(6, '0');
+      const day = serviceDay();
+      const id = await allocateInvoiceNumber('sweet-rascal', session, day);
       order.status = 'Billed'; order.takenAt ??= now;
       order.events.push(event(user, 'Bill issued', id));
       if (order.kind === 'Dine-in' && !order.guestLeftAt) {
@@ -377,7 +379,7 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
       bill = { id, order: { ...order }, date: day, time: new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(new Date()),
         payments: order.payments ?? [], taxRate: order.taxRate!, business: { ...settings, taxRate: order.taxRate! },
         tableName: menu.tables.find(row => row.id === order.table)?.name,
-        ...(command.gstReviewReason !== undefined && { gstReview: command.gstReviewReason === null ? null : { at: now, by: user.name, reason: command.gstReviewReason } }) };
+        gstReview: { at: now, by: user.name, reason: 'Automatically included' } };
       await InvoiceModel.create([{ _id: id, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
     }
     await OrderModel.updateOne({ _id: order.id }, { $set: { payload: snapshot(order), status: order.status, table: order.table, occupied: order.kind === 'Room guest food' ? Boolean(order.roomTables?.length) : occupiesTable(order), revision: order.revision },

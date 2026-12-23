@@ -2,7 +2,7 @@ import 'server-only';
 import type { jsPDF } from 'jspdf';
 import { dailyHeadline, type DailyReportResponse } from '../history';
 
-export function drawDailyCover(pdf: jsPDF, day: string, data: DailyReportResponse) {
+export function drawDailyCover(pdf: jsPDF, day: string, data: DailyReportResponse, to = day) {
   const ink = '#2b211f', muted = '#74645f', accent = '#8b261e';
   const money = (paise: number) => 'INR ' + (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const top = data.dishes.slice(0, 5);
@@ -33,7 +33,7 @@ export function drawDailyCover(pdf: jsPDF, day: string, data: DailyReportRespons
   pdf.rect(0, 0, 297, 210, 'F');
   text('SWEET RASCAL', 12, 16, 10, { bold: true, color: accent });
   text('Daily Sales Dashboard', 12, 27, 24, { bold: true });
-  text(new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' }).format(new Date(day + 'T12:00:00Z')) + '  |  IST', 12, 34, 10, { color: muted });
+  text((to === day ? new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long' }).format(new Date(day + 'T12:00:00Z')) : day + ' to ' + to) + '  |  IST', 12, 34, 10, { color: muted });
   dailyHeadline(data).forEach(({ label, value, currency, detail }, index) => {
     const x = 12 + index * 69, color = index === 0 ? '#ffffff' : ink;
     card(x, 41, 66, 31, index === 0 ? accent : '#ffffff');
@@ -44,7 +44,7 @@ export function drawDailyCover(pdf: jsPDF, day: string, data: DailyReportRespons
   card(12, 79, 135, 61);
   card(150, 79, 135, 61);
   text('Top selling menu items', 17, 88, 13, { bold: true });
-  text(top[0] ? 'Best seller: ' + dishName(top[0].name, 105) : 'No dishes sold on this day.', 17, 94, 8, { color: muted });
+  text(top[0] ? 'Best seller: ' + dishName(top[0].name, 105) : 'No dishes sold in this period.', 17, 94, 8, { color: muted });
   top.forEach((dish, index) => {
     const y = 101 + index * 8;
     text(`${index + 1}. ${dishName(dish.name, 44)}`, 17, y, 9, { bold: true });
@@ -83,7 +83,7 @@ export function drawDailyCover(pdf: jsPDF, day: string, data: DailyReportRespons
   text('Dish sales', 280, 169, 9, { bold: true, right: true });
   top.slice(0, 3).forEach((dish, index) => {
     const y = 176 + index * 6;
-    text(day, 17, y);
+    text(day === to ? day : 'Period total', 17, y);
     text(dishName(dish.name, 110), 63, y);
     text(String(dish.quantity), 208, y, 10, { right: true });
     text(money(dish.subtotal), 280, y, 10, { right: true });
