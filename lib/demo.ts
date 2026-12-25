@@ -29,7 +29,7 @@ export const demoDay = '2026-11-13';
 export const timeZone = 'Asia/Kolkata';
 export const sweetRascalGstin = '33ABBPV9349P2ZS';
 export const serviceDay = () => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-export type PaymentReversal = { id: string; payment: Payment; date: string; at: string; reason: string; actor: string };
+export type PaymentReversal = { id: string; payment: Payment; date: string; at: string; reason: string; actor: string; paymentType?: 'Advance' };
 export type Payment = { amount: number; method: Method; date: string; at?: string };
 export const defaultDishTypes = ['Non-veg', 'Egg', 'Veg'] as const;
 export type Dish = { id: string; name: string; category: string; price: number; available: boolean; kind: string; description: string };

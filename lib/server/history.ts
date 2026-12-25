@@ -192,7 +192,7 @@ function pipelineFor(value: Filters, preview = false, deferBillStatus = false): 
       { $set: { _payments: { $concatArrays: [
         { $cond: [{ $gt: ['$payload.advance.amount', 0] }, [{ amount: '$payload.advance.amount', method: '$payload.advance.method', date: '$payload.advance.date', at: '$payload.advance.at', type: 'Advance' }], []] },
         { $map: { input: { $ifNull: ['$payload.payments', []] }, as: 'payment', in: { id: '$$payment.id', amount: '$$payment.amount', method: '$$payment.method', date: '$$payment.date', at: '$$payment.at', type: paymentType('$$payment.id', '$$payment.amount') } } },
-        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { id: '$$entry.id', amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', at: '$$entry.payment.at', type: paymentType('$$entry.id', '$$entry.payment.amount') } } },
+        { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { id: '$$entry.id', amount: '$$entry.payment.amount', method: '$$entry.payment.method', date: '$$entry.payment.date', at: '$$entry.payment.at', type: { $ifNull: ['$$entry.paymentType', paymentType('$$entry.id', '$$entry.payment.amount')] } } } },
         { $map: { input: { $ifNull: ['$payload.paymentReversals', []] }, as: 'entry', in: { amount: { $multiply: ['$$entry.payment.amount', -1] }, method: '$$entry.payment.method', date: '$$entry.date', at: '$$entry.at', type: 'Reversal', reason: '$$entry.reason' } } },
       ] } } },
       { $unwind: { path: '$_payments', includeArrayIndex: '_paymentIndex' } },

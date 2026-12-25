@@ -1,8 +1,9 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { type Bill, type Guest, type Line, type Method, type RoomFoodGroup, discountAmount, mealSessionAt, methods, payable, parseMoney, rupees, sessions, shortDate, sumPayments, visitTotals } from '../lib/demo';
+import { validBillPaymentAllocation, type BillPaymentAllocation } from '../lib/bill-payment-allocation';
 import { parseContactPhone } from '../lib/phone';
 import { billVisitFields, customerBillDetailsDiffer, type BillVisitDetails } from '../lib/bill-visit-details';
 import { CustomerSearch } from './customer-search';
@@ -10,7 +11,7 @@ import { Dialog, Field } from './ui';
 
 type MealFields = Pick<RoomFoodGroup, 'id' | 'date' | 'time' | 'session'>;
 export type BillCorrection = { id: string; billId: string; version: number; alreadyReturned: number; guest: string; guestPhone: string;
-  customer?: { id: string; confirmedDifferentDetails: boolean }; visitDetails?: BillVisitDetails;
+  paymentAllocation?: BillPaymentAllocation; customer?: { id: string; confirmedDifferentDetails: boolean }; visitDetails?: BillVisitDetails;
   roomMeals?: (MealFields & { itemIds: string[] })[];
   items: Line[]; adjustment?: { kind: 'percent' | 'amount'; value: number } | null; reason: string; method: Method; confirmedDifference: number };
 
@@ -26,6 +27,10 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
   const [visitDetails, setVisitDetails] = useState<BillVisitDetails>({});
   const [lines, setLines] = useState(bill.order.items.map(line => ({ ...line, priceInput: (line.price / 100).toFixed(2) })));
   const [reason, setReason] = useState('');
+  const [reallocating, setReallocating] = useState(false);
+  const [cashInput, setCashInput] = useState('');
+  const [upiInput, setUpiInput] = useState('');
+  const [confirmedAllocation, setConfirmedAllocation] = useState(false);
   const [method, setMethod] = useState<Method>('UPI');
   const [mealGroup, setMealGroup] = useState(bill.roomFood?.groups[0]?.id ?? '');
   const [roomGroups, setRoomGroups] = useState(() => bill.roomFood?.groups.map(({ id, date, time, session }) => ({ id, date, time, session })) ?? []);
@@ -61,6 +66,10 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
   const netPaid = (bill.order.advance?.amount ?? 0) + sumPayments(bill.payments) - returned;
   const previousTotal = payable(bill.order, bill.taxRate);
   const difference = target === previousTotal ? 0 : target - netPaid;
+  const allocationTarget = target === previousTotal ? netPaid : target;
+  const allocation = { cash: cashInput.trim() ? parseMoney(cashInput) : 0, upi: upiInput.trim() ? parseMoney(upiInput) : 0 };
+  const allocationValid = !reallocating || validBillPaymentAllocation(allocation, allocationTarget);
+  useEffect(() => { setConfirmedAllocation(false); }, [allocationTarget]);
   const needsFullRefund = valid && target === 0 && previousTotal > 0;
   const canSettle = valid && !needsFullRefund && Number.isSafeInteger(target) && target <= 999_999_999;
   const differentCustomer = customer && customerBillDetailsDiffer(bill.order, customer);
@@ -106,12 +115,12 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
       if (submitting.current || discarding) return;
       if (phoneInvalid) { setError('Enter a valid guest phone number with the country code for international numbers.'); return; }
       if (!mealsValid) { setError('Assign every dish to a meal and check each meal date and time.'); return; }
-      if (!canSettle || !reason.trim() || difference !== 0 && !confirmed || differentCustomer && !confirmedCustomer) {
+      if (!canSettle || !reason.trim() || !allocationValid || reallocating && !confirmedAllocation || difference !== 0 && !confirmed || differentCustomer && !confirmedCustomer) {
         setError('Review the bill details and confirm any customer or payment changes.'); return;
       }
       const payload = { billId: bill.id, version: bill.correctionVersion ?? 0, alreadyReturned: returned, guest, guestPhone: phone,
         customer: customer ? { id: customer.id, confirmedDifferentDetails: confirmedCustomer } : undefined, visitDetails,
-        items, adjustment, roomMeals, reason: reason.trim(), method, confirmedDifference: difference };
+        items, adjustment, roomMeals, paymentAllocation: reallocating ? allocation : undefined, reason: reason.trim(), method, confirmedDifference: difference };
       const key = JSON.stringify(payload);
       if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
       submitting.current = true; setBusy(true); setError('');
@@ -201,6 +210,20 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
           {difference > 0 && <p className="muted">Collect the amount from the customer first. Saving records the payment and updates the bill together.</p>}
           <Field label={difference < 0 ? 'Refund method' : 'Extra payment method'}><select value={method} onChange={event => { setConfirmed(false); setMethod(event.target.value as Method); }}>{methods.map(value => <option key={value}>{value}</option>)}</select></Field>
           <label className="check-field"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{difference < 0 ? 'I have returned this amount to the customer' : 'I have collected this extra amount'}</label></>}
+        <section className="correction-visit" aria-label="Payment allocation">
+          <label className="check-field"><input type="checkbox" checked={reallocating} onChange={event => { setReallocating(event.target.checked); setConfirmedAllocation(false); }} />Change Cash / UPI payment records</label>
+          {reallocating && <>
+            <p>Allocate <strong>{Number.isSafeInteger(allocationTarget) ? rupees(allocationTarget, true) : 'the corrected total'}</strong> between Cash and UPI (GPay). This changes the payment record; it does not collect money again.</p>
+            {returned > 0 && <p className="hint">Existing refunds stay unchanged. When the bill total stays the same, allocate only the net amount still paid.</p>}
+            <div className="form-grid">
+              <Field label="Cash amount (₹)"><input inputMode="decimal" placeholder="0.00" value={cashInput} aria-invalid={!allocationValid} onChange={event => { setCashInput(event.target.value); setConfirmedAllocation(false); }} /></Field>
+              <Field label="UPI / GPay amount (₹)"><input inputMode="decimal" placeholder="0.00" value={upiInput} aria-invalid={!allocationValid} onChange={event => { setUpiInput(event.target.value); setConfirmedAllocation(false); }} /></Field>
+            </div>
+            <p aria-live="polite">Allocated: {Number.isSafeInteger(allocation.cash + allocation.upi) ? rupees(allocation.cash + allocation.upi, true) : 'Check amounts'}</p>
+            {!allocationValid && <p className="error" role="alert">Cash plus UPI must exactly equal the amount to allocate. Use zero for an unused method.</p>}
+            <label className="check-field"><input type="checkbox" checked={confirmedAllocation} onChange={event => setConfirmedAllocation(event.target.checked)} />I checked these payment amounts and methods</label>
+          </>}
+        </section>
         <Field label="Correction reason"><textarea required maxLength={240} value={reason} onChange={event => setReason(event.target.value)} /></Field>
       </fieldset>
       {error && <p className="error" role="alert">{error}</p>}
@@ -209,7 +232,7 @@ export function BillCorrectionDialog({ bill, linkedCustomer, returned, close, sa
         <div className="dialog-actions"><button type="button" className="btn primary" onClick={() => setDiscarding(false)}>Keep editing</button>
           <button type="button" className="btn secondary" onClick={close}>Discard changes</button></div>
       </div> : <div className="dialog-actions"><button type="button" className="btn secondary" disabled={busy} onClick={requestClose}>Go back</button>
-        <button className="btn primary" disabled={busy || !mealsValid || !canSettle || difference !== 0 && !confirmed || Boolean(differentCustomer && !confirmedCustomer)}>{busy ? 'Saving…' : difference > 0 ? 'Record payment & correct bill' : 'Confirm correction'}</button></div>}
+        <button className="btn primary" disabled={busy || !mealsValid || !canSettle || !allocationValid || reallocating && !confirmedAllocation || difference !== 0 && !confirmed || Boolean(differentCustomer && !confirmedCustomer)}>{busy ? 'Saving…' : difference > 0 ? 'Record payment & correct bill' : 'Confirm correction'}</button></div>}
     </form>
   </Dialog>;
 }

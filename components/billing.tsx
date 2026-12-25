@@ -2,6 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, Check, ClipboardList, Minus, Pencil, Plus, SlidersHorizontal, Smartphone, Trash2 } from 'lucide-react';
+import { matchesDishCategory } from '../lib/dish-category';
 import { hasPendingPayment } from '../lib/payment-retry';
 import { type Database, type Discount, type Line, type Method, type Payment, type Visit, mealSessionAt, methods, occupiesTable, parseMoney, returningVisitFields, rupees, serviceDay, sessions, shortDate, sumPayments, timeZone, visitTotals } from '../lib/demo';
 import { workspaceRequest } from '../lib/workspace-client';
@@ -84,7 +85,7 @@ export function OrderEditor({
     .map(visit => visit.table));
   const registeredGuest = data.guests.find(guest => guest.id === order.guestId);
   const guestPhone = order.guestPhone ?? registeredGuest?.phone ?? '';
-  const dishes = data.dishes.filter(dish => (!category || dish.category === category) &&
+  const dishes = data.dishes.filter(dish => matchesDishCategory(dish.category, category) &&
     dish.name.toLowerCase().includes(query.trim().toLowerCase()));
   const itemCount = order.items.reduce((count, line) => count + line.quantity, 0);
   const outstandingDishes = order.items.some(line => line.quantity > (line.servedQuantity ?? 0));

@@ -1,5 +1,6 @@
 'use client';
 
+import { matchesDishCategory } from '../lib/dish-category';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, BedDouble, Check, Clock3, Coffee, Download, Edit3, Plus, ReceiptText, RotateCcw, Search, Smartphone, SlidersHorizontal, Trash2, Users, Utensils } from 'lucide-react';
 import { type Business, type Dish, type Guest, type Line, type Method, type Role, type Table, mealSessionAt, methods, parseMoney, rupees, serviceDay, sessions, shortDate, sumPayments, totals } from '../lib/demo';
@@ -313,7 +314,7 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
   const [error, setError] = useState('');
   const [discarding, setDiscarding] = useState(false);
   const categories = ['All', ...Array.from(new Set(menu.map(dish => dish.category)))];
-  const visibleDishes = menu.filter(dish => (category === 'All' || dish.category === category) && dish.name.toLowerCase().includes(search.toLowerCase()));
+  const visibleDishes = menu.filter(dish => matchesDishCategory(dish.category, category) && dish.name.toLowerCase().includes(search.toLowerCase()));
   const items = lines.map(({ priceInput, originalPrice: _original, ...line }) => ({ ...line, price: parseMoney(priceInput) }));
   const selectedTable = tables.find(row => row.id === table);
   const releasedTable = initial?.tableReleased ? initial.table : undefined;

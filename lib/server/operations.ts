@@ -13,6 +13,7 @@ import { catalogDishTypes, discountAmount, occupiesTable, payable, refundableBal
 import { parseContactPhone } from '../phone';
 import { customerBillDetailsDiffer } from '../bill-visit-details';
 import { roomBillItemGroups } from '../room-food-preview';
+import { allocatedBillPayments, validBillPaymentAllocation } from '../bill-payment-allocation';
 import { canManageBilling } from '../staff-access';
 
 const text = z.string().max(2000);
@@ -525,6 +526,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     confirmedDifference: z.number().int(), guest: text.trim().max(120), guestPhone: z.string().max(24),
     customer: z.object({ id: key.min(1), confirmedDifferentDetails: z.boolean() }).optional(),
     visitDetails: correctedVisitDetails.optional(),
+    paymentAllocation: z.strictObject({ cash: money, upi: money }).optional(),
     roomMeals: correctedRoomMeals.optional(),
     items: z.array(line.extend({ id: z.string().min(1).max(240) })).min(1).max(150),
     adjustment: z.discriminatedUnion('kind', [
@@ -596,7 +598,7 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
     if (difference !== value.confirmedDifference) throw new ApiError(409, 'The amount changed. Reopen the correction and review the difference.');
     const at = new Date().toISOString();
     let refund: Refund | undefined;
-    const payments = [...previous.payments];
+    let payments = [...previous.payments];
     if (difference > 0) payments.push({ amount: difference, method: value.method, date: serviceDay(), at });
     if (difference < 0) {
       const oldTotals = visitTotals(previous.order, previous.taxRate);
@@ -607,7 +609,26 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
         tipAmount: -difference - salesAmount, method: value.method, reason: value.reason, cancelled: false, at, actor: user.name };
       await RefundModel.create([{ _id: refund.id, billId: refund.billId, payload: refund }], { session });
     }
-    const bill: Bill = { ...previous, roomFood, order: { ...order, payments }, payments, correctionVersion: value.version + 1,
+    let advance = order.advance;
+    const paymentReversals = [...(current.paymentReversals ?? [])];
+    if (value.paymentAllocation) {
+      const allocationTarget = amountChanged ? target : paid - returned;
+      if (!validBillPaymentAllocation(value.paymentAllocation, allocationTarget)) {
+        throw new ApiError(400, 'Cash plus UPI must exactly equal the net amount paid on the corrected bill.');
+      }
+      const replacements = allocatedBillPayments(value.paymentAllocation, [...refunds, ...(refund ? [refund] : [])], serviceDay(), at);
+      const existing = [...(advance ? [advance] : []), ...payments];
+      const amountFor = (rows: typeof payments, method: string) => rows.filter(payment => payment.method === method).reduce((sum, payment) => sum + payment.amount, 0);
+      if (['Cash', 'UPI', 'Card'].some(method => amountFor(existing, method) !== amountFor(replacements, method))) {
+        // Reverse active receipts, including advances, rather than overwriting the audit trail.
+        existing.forEach((payment, index) => paymentReversals.push({ id: value.id + '-' + index, payment,
+          date: serviceDay(), at, reason: 'Payment method correction · ' + value.reason, actor: user.name,
+          ...(advance && index === 0 ? { paymentType: 'Advance' as const } : {}) }));
+        payments = replacements;
+        advance = undefined;
+      }
+    }
+    const bill: Bill = { ...previous, roomFood, order: { ...order, advance, payments, paymentReversals }, payments, correctionVersion: value.version + 1,
       returnedAtCorrection: amountChanged ? returned + (refund?.amount ?? 0) : previous.returnedAtCorrection ?? 0,
       returnedSalesAtCorrection: amountChanged ? refunds.reduce((sum, row) => sum + row.salesAmount, 0) + (refund?.salesAmount ?? 0) : previous.returnedSalesAtCorrection ?? 0,
       returnedTaxAtCorrection: amountChanged ? refunds.reduce((sum, row) => sum + row.taxAmount, 0) + (refund?.taxAmount ?? 0) : previous.returnedTaxAtCorrection ?? 0 };
@@ -620,9 +641,10 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
       await queueCustomerHistory(guestId, session);
     }
     const updated: Visit = { ...current, guestId, guest: order.guest, guestPhone, guestDetails: guestId || order.guest || guestPhone ? 'Collected' : current.guestDetails,
-      items: order.items, discount: order.discount, payments, revision: stored.revision + 1, updatedAt: at,
+      items: order.items, discount: order.discount, advance, payments, paymentReversals, revision: stored.revision + 1, updatedAt: at,
       events: [...(current.events ?? []), event(user, 'Issued bill corrected', previous.id + ' · ' + value.reason)] };
-    await OrderModel.updateOne({ _id: current.id }, { $set: { payload: snapshot(updated), revision: updated.revision } }, { session });
+    await OrderModel.updateOne({ _id: current.id }, { $set: { payload: snapshot(updated), revision: updated.revision,
+      ...(stored.room ? { 'room.payments': snapshot(payments), 'room.paymentReversals': snapshot(paymentReversals), 'room.revision': updated.revision } : {}) } }, { session });
     await AuditModel.create([{ actor: user.name, action: 'Issued bill corrected', entityId: previous.id, detail: value.reason }], { session });
     return { bill, order: updated, refund };
   });

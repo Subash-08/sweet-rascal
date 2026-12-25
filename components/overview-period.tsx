@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ListFilter } from 'lucide-react';
 import { currentOverviewRange, moveOverviewRange, overviewPeriodLabel, overviewPeriods, validOverviewRange, type OverviewPeriod, type OverviewRange, type OverviewSelection } from '../lib/overview-period';
 import styles from './overview-period.module.css';
 
@@ -23,27 +23,26 @@ export function OverviewPeriodPicker({ label, selection, today, change, chart = 
   function shift(range: OverviewRange | undefined) { if (range) { setDraft(range); change({ ...selection, range }); } }
   return <section className={`${styles.panel} ${chart ? styles.chart : ''}`} aria-label={label}>
     <div className={styles.toolbar}>
-    <div className={styles.heading}><strong>{label}</strong>
-      {chart ? <select aria-label={label} value={following ? 'overview' : selection.period} onChange={event => event.target.value === 'overview' ? follow?.() : choose(event.target.value as OverviewPeriod)}>
-        <option value="overview">Same as overview</option>{overviewPeriods.map(([key, text]) => <option value={key} key={key}>{text}</option>)}
-      </select> : <div className={styles.choices} role="radiogroup" aria-label="Overview period options">
-        {overviewPeriods.map(([key, text], index) => <button key={key} type="button" role="radio" aria-checked={selection.period === key} tabIndex={selection.period === key ? 0 : -1}
-          onClick={() => choose(key)} onKeyDown={event => {
-            const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-            if (delta) { event.preventDefault(); const nextIndex = (index + delta + overviewPeriods.length) % overviewPeriods.length; choose(overviewPeriods[nextIndex][0]);
-              (event.currentTarget.parentElement?.children[nextIndex] as HTMLElement)?.focus(); }
-          }}><Check size={14} aria-hidden="true" style={{ visibility: selection.period === key ? 'visible' : 'hidden' }} />{text}</button>)}
-      </div>}
+    <strong className={styles.label}>{label}</strong>
+    <div className={styles.switcher}>
+      {!following && <button type="button" className={styles.arrow} aria-label={label + ' previous period'} title="Previous period" disabled={!previous} onClick={() => shift(previous)}><ChevronLeft size={20} aria-hidden="true" /></button>}
+      <div className={styles.selectWrap}>
+        <ListFilter size={19} className={styles.filterIcon} aria-hidden="true" />
+        <select aria-label={label} value={chart && following ? 'overview' : selection.period}
+          onChange={event => event.target.value === 'overview' ? follow?.() : choose(event.target.value as OverviewPeriod)}>
+          {chart && <option value="overview">Same as overview</option>}
+          {overviewPeriods.map(([key, text]) => <option value={key} key={key}>{key === 'year' ? 'Year (Apr–Mar)' : text}</option>)}
+        </select>
+        <ChevronDown size={16} className={styles.chevron} aria-hidden="true" />
+      </div>
+      {!following && <button type="button" className={styles.arrow} aria-label={label + ' next period'} title="Next period" disabled={!next} onClick={() => shift(next)}><ChevronRight size={20} aria-hidden="true" /></button>}
     </div>
-    <div className={styles.navigation}>
-      {!following && <button type="button" className="btn secondary" aria-label={label + ' previous period'} disabled={!previous} onClick={() => shift(previous)}><ChevronLeft size={17} aria-hidden="true" /><span>Previous</span></button>}
-      <div className={styles.dates} aria-live="polite"><span>{following ? 'Same as overview' : overviewPeriodLabel(selection)}</span><strong>{overviewRangeLabel(selection.range)}</strong><small>IST</small></div>
-      {!following && <button type="button" className="btn secondary" aria-label={label + ' next period'} disabled={!next} onClick={() => shift(next)}><span>Next</span><ChevronRight size={17} aria-hidden="true" /></button>}
-    </div>
+    <div className={styles.dates} aria-live="polite"><span>{following ? 'Same as overview' : overviewPeriodLabel(selection)}</span><strong>{overviewRangeLabel(selection.range)}</strong><small>IST</small></div>
     {!following && selection.period !== 'custom' && JSON.stringify(selection.range) !== JSON.stringify(currentOverviewRange(selection.period, today))
       && <button type="button" className="text-button" onClick={() => choose(selection.period)}>Current period</button>}
     </div>
     {!following && selection.period === 'custom' && <form className={styles.custom} onSubmit={event => { event.preventDefault(); if (validOverviewRange(draft, today)) change({ period: 'custom', range: draft }); }}>
+      <strong className={styles.customTitle}><ListFilter size={17} aria-hidden="true" />Custom dates</strong>
       <label>From<input aria-label={label + ' from'} type="date" required max={today} value={draft.from} onChange={event => setDraft({ ...draft, from: event.target.value })} /></label>
       <label>To<input aria-label={label + ' to'} type="date" required max={today} value={draft.to} onChange={event => setDraft({ ...draft, to: event.target.value })} /></label>
       <button className="btn secondary" disabled={!validOverviewRange(draft, today)}>Apply dates</button>

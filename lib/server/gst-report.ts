@@ -42,18 +42,20 @@ function gstRows(filter: ReturnType<typeof gstFilters>): PipelineStage[] {
   if (filter.q) match._id = { $regex: filter.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
   if (filter.series) match.$and = [{ _id: { $regex: '^' + filter.series + '[/-]\\d+$', $options: 'i' } }];
   if (filter.service !== 'all') match['payload.order.kind'] = filter.service === 'Dine-in' ? { $in: ['Dine-in', null] } : filter.service;
-  if (filter.method !== 'all') match.$or = [{ 'payload.payments.method': filter.method }, { 'payload.order.advance.method': filter.method }];
+
   return [
     { $match: match },
+    { $set: { _paymentBill: { $ifNull: ['$correctedPayload', '$payload'] } } },
+    ...(filter.method === 'all' ? [] : [{ $match: { $or: [{ '_paymentBill.payments.method': filter.method }, { '_paymentBill.order.advance.method': filter.method }] } }]),
     { $set: { 'payload.taxRate': { $ifNull: ['$payload.taxRate', 0] } } },
     { $set: { _issueMethods: { $setUnion: [
-      { $ifNull: ['$payload.payments.method', []] },
-      { $cond: ['$payload.order.advance.method', ['$payload.order.advance.method'], []] },
+      { $ifNull: ['$_paymentBill.payments.method', []] },
+      { $cond: ['$_paymentBill.order.advance.method', ['$_paymentBill.order.advance.method'], []] },
     ] } } },
     ...financialStages(),
     { $set: { _collected: { $add: [
-      { $sum: { $ifNull: ['$correctedPayload.payments.amount', '$payload.payments.amount'] } },
-      { $ifNull: ['$payload.order.advance.amount', 0] },
+      { $sum: { $ifNull: ['$_paymentBill.payments.amount', []] } },
+      { $ifNull: ['$_paymentBill.order.advance.amount', 0] },
     ] } } },
     ...billStatusStages('_id', '$_collected', { $eq: ['$payload.voided', true] }),
     ...(filter.status === 'all' ? [] : [{ $match: { status: filter.status } }]),
