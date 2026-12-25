@@ -199,8 +199,7 @@ export async function saveCatalog(input: unknown, user: WorkspaceUser) {
       for (const row of active) {
         const order = row.payload as Visit;
         const claims = order.kind === 'Room guest food' ? order.roomTables ?? [] : occupiesTable(order) || order.status === 'Upcoming' ? [order.table] : [];
-        if (claims.some(id => reducedTableIds.includes(id) && (!nextTables.has(id) ||
-          nextTables.get(id)!.seats < order.covers + (order.extraCovers ?? 0)))) throw new ApiError(409, 'A current order needs this table and its existing seats.');
+        if (claims.some(id => reducedTableIds.includes(id) && !nextTables.has(id))) throw new ApiError(409, 'A current order is using this table. It cannot be removed.');
       }
     }
     const { revision, ...fields } = value;
@@ -227,7 +226,7 @@ async function validateOrder(value: Visit, previous: Visit | undefined, user: Wo
   if (value.kind === 'Dine-in' && (issuing || value.status === 'Open' || value.status === 'Upcoming') && value.covers < 1) throw new ApiError(400, 'Enter at least one guest for a dine-in order.');
   if ((issuing || value.status === 'Open') && value.kind !== 'Parcel' && !value.table) throw new ApiError(400, 'Choose a dining table. Parcel orders do not need a table.');
   const table = menu.tables.find(row => row.id === value.table);
-  if (value.table && (!table || value.kind !== 'Parcel' && table.seats < value.covers + (value.extraCovers ?? 0))) throw new ApiError(400, 'Choose a valid table with enough seats.');
+  if (value.table && !table) throw new ApiError(400, 'Choose an existing table.');
   if (occupiesTable(value) && await OrderModel.exists({ _id: { $ne: value.id }, $or: [{ table: value.table, occupied: true }, { roomTables: value.table }] }).session(session)) throw new ApiError(409, 'This table is occupied on another device. Choose another table.');
   if (value.table && value.status === 'Upcoming') {
     const reservations = await OrderModel.find({ _id: { $ne: value.id }, table: value.table, status: 'Upcoming' }).session(session).lean();
@@ -381,9 +380,9 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
         payments: order.payments ?? [], taxRate: order.taxRate!, business: { ...settings, taxRate: order.taxRate! },
         tableName: menu.tables.find(row => row.id === order.table)?.name,
         gstReview: { at: now, by: user.name, reason: 'Automatically included' } };
-      await InvoiceModel.create([{ _id: id, contactHistory: true, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
+      const manual = await queueCustomerHistory(order.guestId, session);
+      await InvoiceModel.create([{ _id: id, contactHistory: true, contactHistoryManual: manual, contactHistoryManualAt: now, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
     }
-    if (bill) await queueCustomerHistory(order.guestId, session);
     await OrderModel.updateOne({ _id: order.id }, { $set: { payload: snapshot(order), status: order.status, table: order.table, occupied: order.kind === 'Room guest food' ? Boolean(order.roomTables?.length) : occupiesTable(order), revision: order.revision },
       ...(!existing && command.requestId ? { $setOnInsert: { requestId: command.requestId } } : {}) }, { upsert: true, session });
     await AuditModel.create([{ actor: user.name, action: command.action, entityId: order.id, detail: changes.join(' · ') }], { session });

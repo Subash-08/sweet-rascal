@@ -6,18 +6,20 @@ export const historyEnd = '[/Sweet Rascal visit history]';
 const datesStart = '[Sweet Rascal visit dates]';
 const datesEnd = '[/Sweet Rascal visit dates]';
 export const googleContactBytes = 128 * 1024;
-export type ContactVisit = { id: string; issuedDate: string; sort: string; dates: string[]; detail: string };
+export type ContactVisit = { id: string; issuedDate: string; sort: string; dates: string[]; detail: string; manualNote?: string; manualAt?: string };
 const clean = (value: unknown) => typeof value === 'string' ? value.trim().replace(/\r\n/g, '\n') : '';
 const oneLine = (value: unknown) => clean(value).replace(/[\r\n]+/g, ' ');
 const dayLabel = (value: string) => /^\d{4}-\d{2}-\d{2}/.test(value)
-  ? new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(value.slice(0, 10) + 'T12:00:00+05:30')) : value;
+  ? new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value.slice(0, 10) + 'T12:00:00+05:30')) : value;
 
-export function contactVisit(bill: Bill, refunds: Refund[] = []): ContactVisit {
+export function contactVisit(bill: Bill, refunds: Refund[] = [], manual: { text?: string | null; at?: string | null } = {}): ContactVisit {
   const o = bill.order, room = bill.roomBooking, food = bill.roomFood;
   const service = room ? 'Room stay' : food ? 'Room food' : 'Dining';
   const start = room?.checkIn ?? (food?.groups.map(g => g.date + 'T' + g.time).sort()[0]) ?? o.date + 'T' + (o.time || bill.time);
   const dates = room ? [`${dayLabel(room.checkIn)} – ${dayLabel(room.checkOut)} — ${service}`]
     : [...new Set(food ? food.groups.map(g => g.date) : [o.date])].sort().map(d => `${dayLabel(d)} — ${service}`);
+  const manualNote = clean(manual.text), manualAt = clean(manual.at);
+  const addManual = () => { if (manualNote) lines.push('', `Contact note${manualAt ? ' (added ' + dayLabel(manualAt) + ')' : ''}:`, manualNote); };
   const lines = [`${dayLabel(start)}${start.slice(11, 16) ? ', ' + start.slice(11, 16) : ''} | ${service}`, `Bill: ${bill.id}`];
   const add = (label: string, value: unknown) => { const text = oneLine(value); if (text) lines.push(`${label}: ${text}`); };
   if (room) {
@@ -25,7 +27,7 @@ export function contactVisit(bill: Bill, refunds: Refund[] = []): ContactVisit {
     add('Room', room.roomName); add('Stay', `${dayLabel(room.checkIn)} ${room.checkIn.slice(11, 16)} – ${dayLabel(room.checkOut)} ${room.checkOut.slice(11, 16)}`);
     lines.push(`Days: ${t.count} | Rate/day: ${rupees(room.rate, true)}`);
     if (room.guestCount) lines.push(`Guests: ${room.guestCount}`);
-    add('Address', room.guestAddress);
+    add('Address', room.guestAddress); addManual();
     for (const extra of room.extraItems ?? []) { lines.push(`Extra: ${oneLine(extra.name)} — ${rupees(extra.amount, true)}`); add('Extra note', extra.note); }
     if (room.extraCharge && !room.extraItems?.length) lines.push(`Extra: ${rupees(room.extraCharge, true)}`);
     if (room.discount) lines.push(`Discount: ${rupees(room.discount, true)}`);
@@ -39,6 +41,7 @@ export function contactVisit(bill: Bill, refunds: Refund[] = []): ContactVisit {
     for (const [label, value] of [['Host', o.host], ['Referred by', o.referral], ['Pet', o.pet], ['Breed', o.breed], ['From', o.hometown], ['Staying at', o.stay], ['Origin', o.nativity], ['Relationship', o.relationship]] as const) {
       if (value !== 'Unspecified') add(label, value);
     }
+    addManual();
     lines.push('', 'Food:');
     const groups = food?.groups ?? [{ date: o.date, time: o.time, session: o.session, items: o.items }];
     for (const group of groups) {
@@ -58,7 +61,7 @@ export function contactVisit(bill: Bill, refunds: Refund[] = []): ContactVisit {
   if (refunds.some(r => r.cancelled)) lines.push('Status: Cancelled');
   if (bill.voided) lines.push('Status: Voided');
   if (bill.correctionVersion) lines.push(`Corrected: version ${bill.correctionVersion}`);
-  return { id: bill.id, issuedDate: bill.date, sort: start, dates, detail: lines.join('\n') };
+  return { id: bill.id, issuedDate: bill.date, sort: start, dates, detail: lines.join('\n'), manualNote, manualAt };
 }
 
 /** Only recognise a managed section when it matches the previously saved copy exactly. */
@@ -86,19 +89,28 @@ export function composeContactNote(name: string, manual: string, visits: Contact
     throw new Error('The manual note contains a copied generated history section. Review it before syncing; the original text remains saved in CRM.');
   }
   const dates = [...new Set(sorted.flatMap(v => v.dates))];
-  const prefix = [datesStart, `Customer: ${oneLine(name)}`, '', 'Visit dates:', ...dates, datesEnd, '', manual.trim(), '', historyStart].join('\n');
+  const protectedDates = [datesStart, `Customer: ${oneLine(name)}`, '', 'Visit dates:', ...dates].join('\n');
   const escapedBytes = (text: string) => new TextEncoder().encode(JSON.stringify(text)).length - 2;
   const blocks = sorted.map(v => '----------\n' + v.detail);
   const sizes = blocks.map(escapedBytes);
   let detailBytes = sizes.reduce((sum, size) => sum + size, 0);
+  const seen = new Set([manual.trim()]);
+  const archived: string[] = [];
   // Linear scan: do not repeatedly render the entire history while discarding older entries.
   for (let omit = 0; omit <= sorted.length; omit++) {
+    const prefix = [protectedDates, ...(archived.length ? ['', 'Preserved manual entries:', ...archived] : []), datesEnd, '', manual.trim(), '', historyStart].join('\n');
     const heading = prefix + '\n\n' + (omit ? `${omit} older visit detail(s) available in CRM.\n\n` : '') + 'Visit details:\n';
     const ending = '\n' + historyEnd;
     const count = sorted.length - omit;
     const bytes = 2 + escapedBytes(heading) + detailBytes + Math.max(0, count - 1) * escapedBytes('\n\n') + escapedBytes(ending);
     if (bytes <= budget) return { note: heading + blocks.slice(omit).join('\n\n') + ending, omitted: omit };
     detailBytes -= sizes[omit] ?? 0;
+    const removed = sorted[omit];
+    const oldManual = removed?.manualNote?.trim();
+    if (oldManual && !seen.has(oldManual)) {
+      archived.push(`${dayLabel(removed.manualAt || removed.sort)} | Bill: ${removed.id}\n${removed.manualNote}`);
+      seen.add(oldManual);
+    }
   }
   throw new Error('All visit dates and manual notes exceed Google contact space. They remain saved in CRM. Sync paused; protected text was not deleted.');
 }

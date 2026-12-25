@@ -1,7 +1,7 @@
 import { canManageBilling } from '../../../../lib/staff-access';
 import { after } from 'next/server';
 import { config as contactConfig } from '../../../../lib/google-contacts-server';
-import { customerContactVisits } from '../../../../lib/server/customer-contact-history';
+import { customerContactVisits, queueCustomerHistory } from '../../../../lib/server/customer-contact-history';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
@@ -49,6 +49,7 @@ async function body(request: NextRequest) {
 function customerDto(value: Record<string, unknown>, owner: boolean, compact = false) {
   return {
     id: value._id, name: value.name, middleName: value.middleName, surname: value.surname, phone: value.phone, phoneOriginal: compact ? undefined : value.phoneOriginal, assigned: value.assigned, sync: value.sync, revision: value.revision,
+    customerGstin: compact ? undefined : value.customerGstin ?? '',
     notes: owner && !compact ? value.notes : '', contactNote: compact ? '' : value.contactNote,
     companions: compact ? [] : value.companions, syncIssue: value.syncIssue, syncConfirmedAt: value.syncConfirmedAt, archivedAt: value.archivedAt,
   };
@@ -102,6 +103,12 @@ export async function GET(request: NextRequest, context: Context) {
         ? await xlsxResponse(filename, headers, rows(), request.signal)
         : csvResponse(filename, headers, rows(), request.signal);
     }
+    if (action === 'customer-gstin' && id) {
+      if (id.length > 100) throw new ApiError(400, 'Choose a valid customer.');
+      const customer = await CustomerModel.findById(id).select('customerGstin archivedAt').lean();
+      if (!customer) throw new ApiError(404, 'Customer not found.');
+      return json({ gstin: customer.customerGstin ?? '', archived: Boolean(customer.archivedAt) });
+    }
     if (action === 'customer-prefill' && id) {
       if (id.length > 100) throw new ApiError(400, 'Choose a valid customer.');
       const last = await InvoiceModel.findOne({ 'payload.order.guestId': id, 'payload.voided': { $ne: true } })
@@ -114,10 +121,10 @@ export async function GET(request: NextRequest, context: Context) {
     if (action === 'order-list') return json(await orderList(request.nextUrl.searchParams, user));
     if (action === 'history') return json(await historyPage(request.nextUrl.searchParams, user));
     if (action === 'customer-note-history' && id) {
-      const customer = await CustomerModel.findById(id).select('name middleName surname contactNote').lean();
+      const customer = await CustomerModel.findById(id).select('name middleName surname contactNote archivedAt').lean();
       if (!customer) throw new ApiError(404, 'Customer not found.');
       const visits = await customerContactVisits(id);
-      return json({ name: contactFullName(customer), manual: customer.contactNote, visits: canManageBilling(user.role, user.access) ? visits : visits.filter(visit => visit.issuedDate === serviceDay()), restricted: !canManageBilling(user.role, user.access) });
+      return json({ name: contactFullName(customer), manual: customer.contactNote, visits: canManageBilling(user.role, user.access) ? visits : visits.filter(visit => visit.issuedDate === serviceDay()), restricted: !canManageBilling(user.role, user.access), canAttach: user.role === 'Owner' && !customer.archivedAt });
     }
     if (action === 'customer-bills' && id) return json({ items: await recentCustomerBills(id, user) });
     if (action === 'export') return await exportHistory(request.nextUrl.searchParams, user, request.signal);
@@ -265,6 +272,39 @@ export async function POST(request: NextRequest, context: Context) {
     }
     const user = await requireUser(action === 'business' || action === 'users' || action === 'customer-archive' || action === 'invoice-sequences');
     const input = await body(request);
+    if (action === 'customer-gstin') {
+      const gstin = z.string().trim().toUpperCase().refine(value => !value || /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(value), 'Enter a valid 15-character GSTIN or leave it blank.');
+      const value = z.object({ customerId: z.string().min(1).max(100), gstin, expected: z.string().max(15) }).parse(input);
+      const saved = await transaction(async session => {
+        const customer = await CustomerModel.findOne({ _id: value.customerId, archivedAt: null }).select('customerGstin').session(session).lean();
+        if (!customer) throw new ApiError(404, 'Choose an active customer.');
+        const current = customer.customerGstin ?? '';
+        if (current === value.gstin) return current;
+        if (current !== value.expected) throw new ApiError(409, 'This customer GSTIN changed elsewhere. Reload the saved GSTIN and review it before saving.');
+        await CustomerModel.updateOne({ _id: value.customerId }, { $set: { customerGstin: value.gstin, changedBy: user.id }, $inc: { revision: 1 } }, { session });
+        await AuditModel.create([{ actor: user.name, action: 'Customer GSTIN updated', entityId: value.customerId }], { session });
+        return value.gstin;
+      }, 'customer-writes');
+      return json({ gstin: saved });
+    }
+    if (action === 'customer-visit-note') {
+      if (user.role !== 'Owner') throw new ApiError(403, 'Owner or manager access is required to add a note to an issued visit.');
+      const value = z.object({ customerId: z.string().min(1).max(100), billId: z.string().min(1).max(100) }).parse(input);
+      const result = await transaction(async session => {
+        if (!await CustomerModel.exists({ _id: value.customerId, archivedAt: null }).session(session)) throw new ApiError(404, 'Choose an active customer.');
+        const invoice = await InvoiceModel.findById(value.billId).session(session).lean();
+        const bill = invoice?.correctedPayload ?? invoice?.payload;
+        if (!invoice?.contactHistory || (invoice.contactHistoryCustomer ?? bill?.order.guestId) !== value.customerId) throw new ApiError(404, 'Choose a visit linked to this customer.');
+        if (invoice.contactHistoryManual?.trim()) return { order: { guestId: value.customerId }, alreadySaved: true };
+        const manual = await queueCustomerHistory(value.customerId, session);
+        if (!manual.trim()) throw new ApiError(400, 'Save a manual customer note first.');
+        const at = new Date().toISOString();
+        await InvoiceModel.updateOne({ _id: invoice._id }, { $set: { contactHistoryManual: manual, contactHistoryManualAt: at } }, { session });
+        await AuditModel.create([{ actor: user.name, action: 'Manual note added to issued visit', entityId: value.billId, detail: value.customerId }], { session });
+        return { order: { guestId: value.customerId }, savedAt: at };
+      }, 'customer-writes');
+      return billingResponse(result);
+    }
     if (action === 'invoice-sequences') {
       const sequence = await transaction(session => setInvoiceSequence(input, user, session));
       return json({ sequence });

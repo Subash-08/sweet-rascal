@@ -209,16 +209,16 @@ export async function changeRoomFood(input: unknown, user: WorkspaceUser) {
       account.meals.forEach(item => { item.status = 'Food served'; });
       account.bill = roomInvoice(account, id);
       account.bill.gstReview = { at: now, by: user.name, reason: 'Automatically included' };
-      await InvoiceModel.create([{ _id: id, contactHistory: true, orderId: account.id, date: account.bill.date, payload: clean(account.bill) }], { session });
-      await queueCustomerHistory(account.guestId, session);
+      const manual = await queueCustomerHistory(account.guestId, session);
+      await InvoiceModel.create([{ _id: id, contactHistory: true, contactHistoryManual: manual, contactHistoryManualAt: now, orderId: account.id, date: account.bill.date, payload: clean(account.bill) }], { session });
       label = 'Room food bill issued'; detail = id;
     }
     const held = removed ? [] : account.meals.filter(item => item.table && !item.tableReleased && item.status !== 'Draft').map(item => item.table);
     if (new Set(held).size !== held.length) fail('Finish dining before assigning that table to another meal.');
     if (held.length && (action.type === 'meal' || action.type === 'details')) {
       const menu = await loadMenu();
-      const suitableTables = new Set(menu.tables.filter(table => table.seats >= account.guests).map(table => table.id));
-      if (held.some(id => !suitableTables.has(id))) fail('Choose an existing dining table with enough seats.');
+      const suitableTables = new Set(menu.tables.map(table => table.id));
+      if (held.some(id => !suitableTables.has(id))) fail('Choose an existing dining table.');
       if (await OrderModel.exists({ _id: { $ne: account.id }, $or: [{ occupied: true, table: { $in: held } }, { roomTables: { $in: held } }] }).session(session)) fail('A selected table is occupied. Choose another table.');
     }
     const totals = roomTotals(account);

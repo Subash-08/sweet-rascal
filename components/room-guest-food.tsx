@@ -319,7 +319,6 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
   const releasedTable = initial?.tableReleased ? initial.table : undefined;
   function tableIssue(row: Table) {
     if (row.id === releasedTable) return '';
-    if (row.seats < guests) return 'Too few seats';
     if (occupiedTables.includes(row.id)) return 'In use';
     return '';
   }
@@ -330,7 +329,7 @@ function RoomMealEditor({ initial, menu, tables, guests, occupiedTables, save, c
     if (mealSaving.current) return;
     if (!session || !date || !time || date > serviceDay()) { setError('Choose a meal, date and time up to today.'); return; }
     if (table && table !== releasedTable && (!selectedTable || tableIssue(selectedTable))) {
-      setError('Choose an available table with enough seats or clear the selection.'); return;
+      setError('Choose an available table or clear the selection.'); return;
     }
     if (!items.length || items.some(line => !Number.isSafeInteger(line.price) || line.price < 0 || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 99)) { setError('Add at least one dish and check its price and quantity.'); return; }
     if (items.some(line => menu.some(dish => dish.id === line.id && !dish.available) && line.quantity > (initial?.items.find(item => item.id === line.id)?.quantity ?? 0))) { setError('A selected dish is sold out. Keep its saved quantity or reduce it.'); return; }

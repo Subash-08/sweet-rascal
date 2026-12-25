@@ -5,10 +5,13 @@ import { composeContactNote, type ContactVisit } from '../lib/contact-history';
 import { workspaceRequest } from '../lib/workspace-client';
 import styles from './customer-contact-history.module.css';
 
-type History = { name: string; manual: string; visits: ContactVisit[]; restricted?: boolean };
+type History = { name: string; manual: string; visits: ContactVisit[]; restricted?: boolean; canAttach?: boolean };
 export function CustomerContactHistory({ customerId, manual }: { customerId: string; manual?: string }) {
   const [result, setResult] = useState<{ id: string; data?: History; error?: string }>();
   const loading = useRef(false);
+  const attaching = useRef(false);
+  const [savingNote, setSavingNote] = useState<string>();
+  const [noteMessage, setNoteMessage] = useState('');
   const current = result?.id === customerId ? result : undefined;
   async function load() {
     if (loading.current || current?.data) return;
@@ -16,6 +19,16 @@ export function CustomerContactHistory({ customerId, manual }: { customerId: str
     try { const data = await workspaceRequest('customer-note-history/' + encodeURIComponent(customerId)); setResult({ id: customerId, data }); }
     catch (error) { setResult({ id: customerId, error: error instanceof Error ? error.message : 'Could not load visit history.' }); }
     finally { loading.current = false; }
+  }
+  async function attach(billId: string) {
+    if (attaching.current) return;
+    attaching.current = true; setSavingNote(billId); setNoteMessage('');
+    try {
+      await workspaceRequest('customer-visit-note', { method: 'POST', body: JSON.stringify({ customerId, billId }) });
+      const data = await workspaceRequest('customer-note-history/' + encodeURIComponent(customerId));
+      setResult({ id: customerId, data }); setNoteMessage('Manual note saved with this visit. Google sync may remain pending.');
+    } catch (error) { setNoteMessage(error instanceof Error ? error.message : 'Could not add the manual note.'); }
+    finally { attaching.current = false; setSavingNote(undefined); }
   }
   let preview = '', issue = '', omitted = 0;
   if (current?.data) {
@@ -32,8 +45,14 @@ export function CustomerContactHistory({ customerId, manual }: { customerId: str
         <p className="hint">Approximate size: {new TextEncoder().encode(preview).length.toLocaleString('en-IN')} bytes. Final space depends on the rest of the Google contact.{omitted > 0 ? ` ${omitted} older detail block(s) omitted from Google only.` : ''}</p>
         {issue ? <p role="alert">{issue}</p> : <pre>{preview || 'No note or issued visits yet.'}</pre>}
       </details>
+      {noteMessage && <p role="status">{noteMessage}</p>}
       <details><summary>Full CRM visit details ({current.data.visits.length})</summary>
-        {current.data.visits.length ? current.data.visits.map(visit => <section key={visit.id}><pre>{visit.detail}</pre></section>) : <p>No visits recorded by this feature yet.</p>}
+        {current.data.visits.length ? current.data.visits.map(visit => <section key={visit.id}><pre>{visit.detail}</pre>
+          {!visit.manualNote && current.data?.canAttach && current.data.manual.trim() && <>
+            <button type="button" className="btn secondary" disabled={Boolean(savingNote) || manual !== undefined && manual !== current.data.manual} onClick={() => void attach(visit.id)}>{savingNote === visit.id ? 'Saving note…' : 'Add saved manual note to this visit'}</button>
+            <p className="hint">Uses the saved customer note and records when it was added. Save any unsaved customer changes first.</p>
+          </>}
+        </section>) : <p>No visits recorded by this feature yet.</p>}
       </details>
     </>}
   </details>;

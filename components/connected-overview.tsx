@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { OverviewPeriodPicker, overviewRangeLabel as rangeLabel } from './overview-period';
+import { readOverviewSelection, currentOverviewRange, type OverviewRange as Range, type OverviewSelection } from '../lib/overview-period';
 import { ArrowRight, ArrowUpRight, CalendarDays, Clock3, IndianRupee, LayoutGrid, Plus, ReceiptText, RefreshCw, Users, Utensils, Wallet } from 'lucide-react';
-import { rupees, serviceDay, shortDate, timeZone, type Database, type Role, type Visit } from '../lib/demo';
-import { dayOffset } from '../lib/history';
+import { rupees, serviceDay, shortDate, type Database, type Role, type Visit } from '../lib/demo';
 import type { HistoryRow, OverviewResponse } from '../lib/history';
 import { workspaceRequest } from '../lib/workspace-client';
 import { guestLabel, Status, tableName } from './overview';
@@ -24,40 +26,7 @@ type ConnectedOverviewProps = {
 };
 const touchTarget = { minHeight: 44, touchAction: 'manipulation' } as const;
 const money = (amount?: number) => amount === undefined ? '—' : rupees(amount, true);
-type Range = { from: string; to: string };
-type Period = 'today' | 'yesterday' | '7' | '14' | '30' | 'custom' | 'overview';
-const periods = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['14', 'Last 14 days'],
-  ['30', 'Last 30 days'], ['custom', 'Custom dates']] as const;
-const overviewDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone });
-const displayDate = (day: string) => overviewDate.format(new Date(day + 'T12:00:00+05:30'));
-const rangeLabel = ({ from, to }: Range) => from === to ? displayDate(to) : displayDate(from) + ' – ' + displayDate(to);
 const historyLink = (page: 'bills' | 'reports', range: Range) => '/' + page + '?' + new URLSearchParams(range);
-
-function chooseRange(period: Period, today: string, custom: Range, overview = custom): Range {
-  if (period === 'overview') return overview;
-  if (period === 'custom') return custom;
-  const to = period === 'yesterday' ? dayOffset(today, -1) : today;
-  return { from: /^\d+$/.test(period) ? dayOffset(to, 1 - Number(period)) : to, to };
-}
-
-function OverviewPeriod({ label, today, period, onPeriod, custom, onApply, chart = false }: {
-  label: string; today: string; period: Period; onPeriod: (value: Period) => void; custom: Range; onApply: (range: Range) => void; chart?: boolean;
-}) {
-  const [draft, setDraft] = useState(custom);
-  const invalid = !draft.from || !draft.to || draft.from > draft.to || draft.to > today || Date.parse(draft.to) - Date.parse(draft.from) > 365 * 86_400_000;
-  return <form className="overview-range" onSubmit={event => { event.preventDefault(); if (!invalid) onApply(draft); }}>
-    <label><span>{label}</span><select aria-label={label} value={period} onChange={event => onPeriod(event.target.value as Period)}>
-      {chart && <option value="overview">Same as overview</option>}
-      {periods.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-    </select></label>
-    {period === 'custom' && <>
-      <label><span>From</span><input aria-label={label + ' from'} type="date" required max={today} value={draft.from} onChange={event => setDraft({ ...draft, from: event.target.value })} /></label>
-      <label><span>To</span><input aria-label={label + ' to'} type="date" required max={today} value={draft.to} onChange={event => setDraft({ ...draft, to: event.target.value })} /></label>
-      <button className="btn secondary" disabled={invalid}>Apply dates</button>
-      {invalid && <p className="error" role="alert">Choose up to 366 days ending on or before today.</p>}
-    </>}
-  </form>;
-}
 
 function OrderPreview({ orders, count, data, openOrder }: {
   orders: Visit[]; count: number; data: Database; openOrder: (order: Visit) => void;
@@ -74,14 +43,30 @@ function OrderPreview({ orders, count, data, openOrder }: {
 }
 
 export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, newOrder, go }: ConnectedOverviewProps) {
-  const today = serviceDay();
+  const [today, setToday] = useState(serviceDay);
+  useEffect(() => { const timer = setInterval(() => setToday(serviceDay()), 60_000); return () => clearInterval(timer); }, []);
   const owner = role === 'Owner';
-  const [period, setPeriod] = useState<Period>('today');
-  const [chartPeriod, setChartPeriod] = useState<Period>('overview');
-  const [custom, setCustom] = useState<Range>({ from: today, to: today });
-  const [chartCustom, setChartCustom] = useState<Range>({ from: today, to: today });
-  const range = chooseRange(owner ? period : 'today', today, custom);
-  const trendRange = chooseRange(chartPeriod, today, chartCustom, range);
+  const params = useSearchParams();
+  const selection = owner ? readOverviewSelection(params, today) : { period: 'today' as const, range: currentOverviewRange('today', today) };
+  const chartFollowing = !params.get('chartPeriod') || params.get('chartPeriod') === 'overview';
+  const chartSelection = chartFollowing ? selection : readOverviewSelection(params, today, 'chart');
+  const range = selection.range;
+  const trendRange = chartSelection.range;
+  function changeSelection(next: OverviewSelection, chart = false) {
+    const url = new URL(window.location.href), prefix = chart ? 'chart' : 'overview';
+    url.searchParams.set(prefix + 'Period', next.period);
+    if (next.period !== 'custom' && JSON.stringify(next.range) === JSON.stringify(currentOverviewRange(next.period, today))) {
+      url.searchParams.delete(prefix + 'From'); url.searchParams.delete(prefix + 'To');
+    } else {
+      url.searchParams.set(prefix + 'From', next.range.from); url.searchParams.set(prefix + 'To', next.range.to);
+    }
+    window.history.pushState(null, '', url);
+  }
+  function followOverview() {
+    const url = new URL(window.location.href);
+    for (const key of ['chartPeriod', 'chartFrom', 'chartTo']) url.searchParams.delete(key);
+    window.history.pushState(null, '', url);
+  }
   const requestQuery = new URLSearchParams(range).toString();
   const chartQuery = owner && (trendRange.from !== range.from || trendRange.to !== range.to)
     ? new URLSearchParams({ trendOnly: '1', trendFrom: trendRange.from, trendTo: trendRange.to }).toString() : '';
@@ -95,19 +80,26 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
   const error = result?.key === requestKey ? result.error : undefined;
   const loading = !value && !error;
 
+  const cache = useRef(new Map<string, { value: OverviewResponse; at: number }>());
+  const requestedOnce = useRef(false);
   useEffect(() => {
     let active = true;
-    // Ignore obsolete responses instead of aborting an instrumented dev fetch.
-    // Deferring one microtask also skips Strict Mode's discarded first setup.
-    queueMicrotask(() => {
-      if (!active) return;
+    const cached = cache.current.get(requestKey);
+    const timer = setTimeout(() => {
+      if (cached && Date.now() - cached.at < 15_000) { setResult({ key: requestKey, value: cached.value }); return; }
+      requestedOnce.current = true;
       workspaceRequest('overview?' + requestQuery)
-        .then((response: OverviewResponse) => { if (active) setResult({ key: requestKey, value: response }); })
+        .then((response: OverviewResponse) => {
+          if (!active) return;
+          cache.current.set(requestKey, { value: response, at: Date.now() });
+          if (cache.current.size > 6) cache.current.delete(cache.current.keys().next().value!);
+          setResult({ key: requestKey, value: response });
+        })
         .catch((cause: unknown) => {
           if (active) setResult({ key: requestKey, error: cause instanceof Error ? cause.message : 'Could not load the overview. Please retry.' });
         });
-    });
-    return () => { active = false; };
+    }, cached || !requestedOnce.current ? 0 : 100);
+    return () => { active = false; clearTimeout(timer); };
   }, [requestQuery, requestKey]);
   useEffect(() => {
     if (!chartQuery) return;
@@ -126,11 +118,17 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
     .sort((left, right) => (left.date + left.time).localeCompare(right.date + right.time)).slice(0, 4);
   const chartData = chartResult?.key === chartKey ? chartResult : undefined;
   const points = (chartQuery ? chartData?.trend : value?.trend) ?? [];
-  const bucketSize = Math.max(1, Math.ceil(points.length / 15));
-  const bars = Array.from({ length: Math.ceil(points.length / bucketSize) }, (_, index) => {
-    const bucket = points.slice(index * bucketSize, (index + 1) * bucketSize);
-    return { from: bucket[0].day, to: bucket.at(-1)!.day, amount: bucket.reduce((sum, point) => sum + point.amount, 0) };
-  });
+  const monthly = points.length > 60;
+  const bucketSize = monthly ? 1 : Math.max(1, Math.ceil(points.length / 15));
+  const buckets: typeof points[] = [];
+  if (monthly) {
+    for (const point of points) {
+      const last = buckets.at(-1);
+      if (last && last[0].day.slice(0, 7) === point.day.slice(0, 7)) last.push(point);
+      else buckets.push([point]);
+    }
+  } else for (let index = 0; index < points.length; index += bucketSize) buckets.push(points.slice(index, index + bucketSize));
+  const bars = buckets.map(bucket => ({ from: bucket[0].day, to: bucket.at(-1)!.day, amount: bucket.reduce((sum, point) => sum + point.amount, 0) }));
   const max = Math.max(1, ...bars.map(point => point.amount));
   const billReference = (row: HistoryRow) => row.billId || row.id;
   const columns: Column<HistoryRow>[] = [
@@ -158,7 +156,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
       <div className="hero-actions"><button type="button" className="btn hero-tables" style={touchTarget} onClick={() => go('Dining tables')}><LayoutGrid size={16} aria-hidden="true" />Dining Tables<ArrowUpRight size={15} aria-hidden="true" /></button>
         <button type="button" className="btn primary" style={touchTarget} onClick={newOrder}><Plus size={19} aria-hidden="true" />New Order</button></div>
     </div>
-    {owner && <OverviewPeriod label="Overview period" today={today} period={period} onPeriod={setPeriod} custom={custom} onApply={setCustom} />}
+    {owner && <OverviewPeriodPicker label="Overview period" today={today} selection={selection} change={changeSelection} />}
     <div aria-busy={loading}>
       {loading ? <WorkspaceSkeleton label="Loading overview…" layout="overview" />
         : error ? <section className="panel dashboard-section" role="alert"><div className="section-head"><h2>Could not load the overview</h2></div><p style={{ overflowWrap: 'anywhere' }}>{error}</p><button type="button" className="btn secondary section-spacing" style={touchTarget} onClick={() => setRetry(previous => previous + 1)}><RefreshCw size={16} aria-hidden="true" />Retry Overview</button></section>
@@ -167,20 +165,20 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
             <div className={'dashboard-grid service-grid' + (owner ? '' : ' cashier-grid')}>
               {owner && <section className="panel sales-panel">
                 <div className="section-head"><div><h2>Issued sales</h2><p>Includes GST, before refunds · {rangeLabel(trendRange)}</p></div></div>
-                <OverviewPeriod label="Sales overview period" today={today} period={chartPeriod} onPeriod={setChartPeriod} custom={chartCustom} onApply={setChartCustom} chart />
+                <OverviewPeriodPicker label="Sales overview period" today={today} selection={chartSelection} change={next => changeSelection(next, true)} chart following={chartFollowing} follow={followOverview} />
                 {chartQuery && !chartData ? <WorkspaceSkeleton label="Loading sales chart…" />
                   : chartQuery && chartData?.error ? <div role="alert"><p>{chartData.error}</p><button type="button" className="btn secondary" onClick={() => setChartRetry(value => value + 1)}>Retry chart</button></div>
                   : bars.some(point => point.amount > 0) ? <div className="overview-chart-scroll"><ul className="sales-chart" style={{ gridTemplateColumns: `repeat(${bars.length}, minmax(0, 1fr))`, minWidth: bars.length > 7 ? bars.length * 40 : undefined }} aria-label="Issued sales trend">
                   {bars.map(point => <li key={point.from} title={rangeLabel(point) + ' · ' + money(point.amount)} aria-label={rangeLabel(point) + ', ' + money(point.amount)}>
                     <div className="sales-track" aria-hidden="true"><span className={point.to === value.today ? 'current' : ''} style={{ height: Math.max(0, point.amount / max * 100) + '%' }} /></div>
-                    <span aria-hidden="true">{shortDate(point.from)}</span>
+                    <span aria-hidden="true">{monthly ? new Intl.DateTimeFormat('en-IN', { month: 'short', year: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(point.from + 'T12:00:00+05:30')) : shortDate(point.from)}</span>
                   </li>)}
                 </ul></div> : <Empty title="No sales in this period" detail="Issued sales will appear here." />}
                 <Link className="text-button sales-report-link" style={touchTarget} href={historyLink('reports', trendRange)}>View Reports<ArrowRight size={15} aria-hidden="true" /></Link>
               </section>}
-              <section className="panel dashboard-section"><div className="section-head"><div><h2>Open orders</h2><p>{value.activeCount} in service now</p></div><button type="button" className="text-button" style={touchTarget} onClick={() => go('Orders')}>All Orders<ArrowRight size={15} aria-hidden="true" /></button></div>
+              <section className="panel dashboard-section"><div className="section-head"><div><h2>Open orders · Live now</h2><p>{value.activeCount} in service now</p></div><button type="button" className="text-button" style={touchTarget} onClick={() => go('Orders')}>All Orders<ArrowRight size={15} aria-hidden="true" /></button></div>
                 <OrderPreview orders={active} count={value.activeCount} data={data} openOrder={openOrder} /></section>
-              <section className="panel dashboard-section"><div className="section-head"><div><h2>Upcoming</h2><p>Phone and online orders</p></div><span className="count">{value.upcomingCount} scheduled</span></div>
+              <section className="panel dashboard-section"><div className="section-head"><div><h2>Upcoming · Live now</h2><p>Phone and online orders</p></div><span className="count">{value.upcomingCount} scheduled</span></div>
                 <OrderPreview orders={upcoming} count={value.upcomingCount} data={data} openOrder={openOrder} /></section>
             </div>
             {owner && <div className="overview-insights section-spacing">
@@ -189,7 +187,7 @@ export function ConnectedOverview({ data, role, refresh = 0, onBill, openOrder, 
               </section>
               <section className="panel dashboard-section"><div className="section-head"><h2>Sales details</h2><ReceiptText size={18} aria-hidden="true" /></div>
                 <dl className="totals"><div><dt>Issued sales including GST</dt><dd>{money(value.sales)}</dd></div><div><dt>Refunds recorded in this period</dt><dd>{money(value.returnedSales)}</dd></div>
-                  <div><dt>Dine-in / room food / room booking / parcel bills</dt><dd>{value.dineIn ?? '—'} / {value.roomFood ?? '—'} / {value.roomBooking ?? '—'} / {value.parcel ?? '—'}</dd></div></dl>
+                  <div><dt>Dine-in / room food / room booking bills</dt><dd>{value.dineIn ?? '—'} / {value.roomFood ?? '—'} / {value.roomBooking ?? '—'}</dd></div></dl>
                 <Link className="text-button" style={touchTarget} href={historyLink('reports', range)}>Filter & Download Records<ArrowRight size={15} aria-hidden="true" /></Link>
               </section>
             </div>}

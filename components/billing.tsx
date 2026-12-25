@@ -7,6 +7,7 @@ import { type Database, type Discount, type Line, type Method, type Payment, typ
 import { workspaceRequest } from '../lib/workspace-client';
 import '../app/order-workspace.css';
 import { Dialog, Empty, Field, SearchInput, Title } from './ui';
+import { CustomerGstin } from './customer-gstin';
 import { CustomerSearch } from './customer-search';
 
 export function Totals({ order, taxRate, paid }: { order: Visit; taxRate: number; paid?: number }) {
@@ -178,7 +179,6 @@ export function OrderEditor({
         return 'Enter 1–99 guests and a whole number of extra guests (0–99).';
       }
       if (!selectedTable && !(upcoming && action === 'taken' && !arrive)) return 'Select a dining table to continue.';
-      if (selectedTable && order.covers + extra > selectedTable.seats) return 'Choose a larger table or reduce the guest count.';
       if (selectedTable && !order.guestLeftAt && occupied.has(selectedTable.id) && !(upcoming && action === 'taken' && !arrive)) {
         return 'That table already has an open order. Choose another table.';
       }
@@ -339,6 +339,7 @@ export function OrderEditor({
           <Field label="Guest phone (optional)"><input type="tel" value={guestPhone} onChange={event => patch({
             guestPhone: event.target.value, guestDetails: 'Pending',
           })} /></Field>
+          <CustomerGstin key={order.guestId || 'unlinked'} customerId={order.guestId} connected={connected} />
           <Field label="Details status"><select value={order.guestDetails ?? 'Pending'}
             onChange={event => patch({ guestDetails: event.target.value as Visit['guestDetails'] })}>
             <option>Pending</option><option disabled={!order.guest.trim()}>Collected</option><option>Skipped</option>

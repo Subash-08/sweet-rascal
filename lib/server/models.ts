@@ -33,6 +33,7 @@ const customerSchema = new Schema({
   middleName: { type: String },
   surname: { type: String },
   nameKey: { type: String, required: true }, phone: { type: String, default: '' }, phoneOriginal: String,
+  customerGstin: { type: String, default: '' },
   notes: { type: String, default: '' }, contactNote: { type: String, default: '' },
   companions: { type: [companionSchema], default: [] },
   assigned: { type: String, enum: ['Owner', 'Staff'], required: true },
@@ -101,7 +102,7 @@ orderSchema.index({ 'payload.payments.date': -1 });
 orderSchema.index({ 'payload.advance.date': -1 });
 orderSchema.index({ 'payload.paymentReversals.date': -1 });
 orderSchema.index({ 'payload.paymentReversals.payment.date': -1 });
-const invoiceSchema = new Schema({ contactHistory: Boolean, contactHistoryCustomer: String, _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true },
+const invoiceSchema = new Schema({ contactHistory: Boolean, contactHistoryCustomer: String, contactHistoryManual: String, contactHistoryManualAt: String, _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true },
   correctedPayload: Schema.Types.Mixed, correctionVersion: { type: Number, default: 0 }, corrections: { type: [Schema.Types.Mixed], default: [] } }, options);
 invoiceSchema.index({ contactHistoryCustomer: 1, contactHistory: 1 });
 invoiceSchema.index({ orderId: 1 }, { unique: true });
@@ -110,6 +111,7 @@ invoiceSchema.index({ 'payload.order.guestId': 1, date: -1, _id: -1 });
 invoiceSchema.index({ 'correctedPayload.order.guestId': 1, date: -1, _id: -1 }, { sparse: true });
 const refundSchema = new Schema({ _id: String, billId: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true } }, options);
 refundSchema.index({ billId: 1, createdAt: -1 });
+refundSchema.index({ 'payload.at': 1 });
 refundSchema.index({ 'payload.at': -1, _id: -1 });
 const accommodationRoomSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, revision: { type: Number, required: true } }, options);
 const accommodationBookingSchema = new Schema({ _id: String, payload: { type: Schema.Types.Mixed, required: true }, revision: { type: Number, required: true } }, options);

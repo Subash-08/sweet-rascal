@@ -35,7 +35,8 @@ export function ContactNote({ initial, onActiveChange, customerId }: {
   const field = useRef<HTMLTextAreaElement>(null);
   const session = useRef<Recognition | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [length, setLength] = useState(initial?.length ?? 0);
+  const [text, setText] = useState(initial ?? '');
+  const length = text.length;
   const [state, setState] = useState<DictationState>('idle');
   const [feedback, setFeedback] = useState<{ message: string; fallback?: boolean }>();
 
@@ -80,7 +81,7 @@ export function ContactNote({ initial, onActiveChange, customerId }: {
         if (!note || !transcript) return '';
         const separator = note.value.trim() && !/\s$/.test(note.value) ? '\n' : '';
         const addition = transcript;
-        if (addition) { note.value += separator + addition; setLength(note.value.length); }
+        if (addition) { note.value += separator + addition; setText(note.value); }
         return addition;
       }
       recognition.lang = 'en-IN';
@@ -119,9 +120,9 @@ export function ContactNote({ initial, onActiveChange, customerId }: {
 
   return <div className="field wide">
     <label htmlFor={id}>Phone contact note</label>
-    <textarea ref={field} id={id} name="contactNote" rows={4} defaultValue={initial} onChange={event => setLength(event.target.value.length)} aria-describedby={id + '-limit'} />
+    <textarea ref={field} id={id} name="contactNote" rows={4} defaultValue={initial} onChange={event => setText(event.target.value)} aria-describedby={id + '-limit'} />
     <small className="hint" id={id + '-limit'}>{length.toLocaleString('en-IN')} characters · Google contact size is checked when syncing</small>
-    {customerId && <CustomerContactHistory key={customerId} customerId={customerId} manual={field.current?.value ?? initial ?? ''} />}
+    {customerId && <CustomerContactHistory key={customerId} customerId={customerId} manual={text} />}
     <div className="title-actions contact-note-actions">
       {state === 'idle' ? <button type="button" className="btn secondary compact" onClick={start}><Mic size={16} aria-hidden="true" />Dictate note</button> :
         <>

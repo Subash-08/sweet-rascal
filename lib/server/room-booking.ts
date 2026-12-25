@@ -235,8 +235,8 @@ async function saveProjection(next: SavedBooking, old: SavedBooking | undefined,
     returnedSalesAtCorrection: refunds.reduce((sum, row) => sum + row.payload.salesAmount, 0),
     returnedTaxAtCorrection: refunds.reduce((sum, row) => sum + row.payload.taxAmount, 0) };
   if (existing?.contactHistory && previousBill?.order.guestId !== next.guest.id) await queueCustomerHistory(previousBill?.order.guestId, session);
-  if (!existing || existing.contactHistory) await queueCustomerHistory(next.guest.id, session);
-  if (!existing) await InvoiceModel.create([{ _id: bill.id, contactHistory: true, orderId, date: bill.date, payload: clean(bill) }], { session });
+  const manual = !existing || existing.contactHistory ? await queueCustomerHistory(next.guest.id, session) : '';
+  if (!existing) await InvoiceModel.create([{ _id: bill.id, contactHistory: true, contactHistoryManual: manual, contactHistoryManualAt: now, orderId, date: bill.date, payload: clean(bill) }], { session });
   else await InvoiceModel.updateOne({ _id: bill.id }, { $set: { correctedPayload: clean(bill), correctionVersion: bill.correctionVersion },
     $push: { corrections: { id: requestId, actor: user.name, at: now, before: previousBill, after: clean(bill), reason: next.events.at(-1)?.reason ?? 'Room booking corrected' } } }, { session });
 }

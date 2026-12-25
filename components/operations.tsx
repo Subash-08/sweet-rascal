@@ -6,6 +6,7 @@ import { type Bill, type Business, type Database, type Dish, type Guest, type Ro
 import { Badge, DataTable, Dialog, Empty, Field, Form, Title, clickItem, fieldValue } from './ui';
 import { BillList, Status, guestLabel, tableName } from './overview';
 import { TicketCard } from './ticket-card';
+import { CustomerContactHistory } from './customer-contact-history';
 import { ContactNote } from './contact-note';
 import { displayPhone, parseContactPhone } from '../lib/phone';
 import { roomBookingGstin } from '../modules/room-booking/invoice-business';
@@ -54,7 +55,6 @@ export function Dining({ data, allOrders, role, canAddTable = true, update, open
       if (!name || !areaName || !Number.isInteger(seats) || seats < 1 || seats > 99) return 'Enter a table name, dining area and seat count from 1 to 99.';
       if (areaName.toLowerCase() === 'all areas') return 'Choose a different dining area name.';
       if (data.tables.some(table => table.id !== edit?.id && table.name.trim().toLowerCase() === name.toLowerCase())) return 'That table name is already in use.';
-      if (edit && allOrders.some(order => order.table === edit.id && (occupiesTable(order) || reservesTable(order)) && order.covers + (order.extraCovers ?? 0) > seats)) return 'This table has an order with more guests than the new seat count.';
       const tableArea = diningAreas.find(name => name.toLowerCase() === areaName.toLowerCase()) ?? areaName;
       const table = { id: edit?.id ?? recordId('table'), name, area: tableArea, seats };
       try { await update(state => ({ ...state, tables: edit ? state.tables.map(item => item.id === edit.id ? table : item) : [...state.tables, table] })); } catch (error) { return error instanceof Error ? error.message : 'Could not save table.'; }
@@ -292,7 +292,9 @@ export function Customers({ data, role, selected, select, edit, add, viewBill, r
       {!selected.archivedAt && <button className="btn primary" onClick={() => edit(selected)}>Edit customer</button>}</>} />
       <div className="dashboard-grid"><section className="panel profile-card"><CircleUserRound size={24} /><h2>Contact details</h2><p>{selected.phone ? displayPhone(selected.phone) : 'No mobile number'}</p><Status status={selected.archivedAt ? 'Archived' : contactStatus(selected)} />
         {!selected.archivedAt && selected.syncIssue && <p className="hint">{selected.syncIssue}</p>}{!selected.archivedAt && contactStatus(selected) === 'Sync pending' && <button className="text-button" onClick={() => retry(selected)}>Retry contact sync</button>}
-        <h3>Phone contact note</h3><p>{selected.contactNote || 'No contact note added.'}</p></section>
+        <h3>Customer GSTIN</h3><p>{selected.customerGstin || 'Not provided'}</p>
+        <h3>Phone contact note · Manual</h3><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{selected.contactNote || 'No manual note added. Issued visit summaries are shown below.'}</p>
+        {previousBills && <CustomerContactHistory key={selected.id} customerId={selected.id} />}</section>
         <section className="panel profile-card"><Users size={24} /><h2>Additional contacts</h2>
           {selected.companions.length ? selected.companions.map((item, index) => <div key={item.id ?? index} className="additional-contact-detail">
             <p><b>{companionGoogleMode(item) === 'separate' ? contactFullName(item) : item.name}</b> · {displayPhone(item.phone)}</p>

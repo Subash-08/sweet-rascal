@@ -503,7 +503,6 @@ export default function Restaurant({ connected, onSignOut, children }: { connect
     if (billing && visit.kind !== 'Parcel' && !visit.table) return 'Choose a table before issuing this dine-in bill.';
     const table = database.tables.find(item => item.id === visit.table);
     if (visit.kind !== 'Parcel' && visit.table && !table) return 'Choose an existing table.';
-    if (table && visit.kind !== 'Parcel' && visit.covers + (visit.extraCovers ?? 0) > table.seats) return 'Choose a table with enough seats.';
     if (table && !visit.guestLeftAt && (billing || visit.status !== 'Upcoming') && database.orders.some(order => order.id !== visit.id && order.table === visit.table && occupiesTable(order))) return 'This table already has an active order.';
     if (table && visit.status === 'Upcoming' && database.orders.some(order => order.id !== visit.id && order.table === visit.table && order.status === 'Upcoming' && order.date === visit.date && order.time === visit.time)) return 'This table already has a pre-order at that time.';
   }
