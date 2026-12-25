@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { connectDatabase, databaseConfigured } from './server/database';
 import { IntegrationModel, LockModel } from './server/models';
-import { contactNoteMaxLength } from './demo';
+import { googleContactBytes } from './contact-history';
 import { isLocalOrigin } from './server/auth';
 import { displayPhone, internationalPhone, parseContactPhone, reviewPhone, storagePhone } from './phone';
 
@@ -157,7 +157,7 @@ export type GooglePerson = {
 type Contact = { id: string; name: string; middleName?: string; surname?: string; phone: string; note: string; additionalPhones: { name: string; phone: string }[] };
 export const marker = 'sweet_rascal_contact_id';
 const phoneMarker = 'sweet_rascal_managed_phones';
-const fields = 'metadata,names,phoneNumbers,clientData';
+const fields = 'metadata,names,phoneNumbers,clientData,biographies';
 
 export function googleNameParts(names?: GooglePerson['names']) {
   const primary = names?.[0];
@@ -184,7 +184,6 @@ export function contactInput(raw: unknown): Contact {
   if (value.middleName !== undefined && (typeof value.middleName !== 'string' || value.middleName.trim().length > 120)) {
     throw new ContactError(400, 'Middle name must be 120 characters or fewer.');
   }
-  if (value.note.length > contactNoteMaxLength) throw new ContactError(400, 'Phone contact note must be 10,000 characters or fewer.');
   const additionalPhones = value.additionalPhones ?? [];
   if (!Array.isArray(additionalPhones) || additionalPhones.length > 10 || additionalPhones.some(item =>
     !item || typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 120 ||
@@ -251,10 +250,10 @@ export async function googleContactClient(c: Config) {
 }
 
 export async function syncContact(c: Config, input: Contact, options?: {
-  resource?: string; group?: string; check?: (person: GooglePerson) => void;
+  resource?: string; group?: string; check?: (person: GooglePerson) => void; composeNote?: (person: GooglePerson | undefined, availableBytes: number) => string;
 }) {
   const call = await googleContactClient(c);
-  const requestedFields = options ? fields + ',biographies,memberships' : fields;
+  const requestedFields = options ? fields + ',memberships' : fields;
   let pageToken = '';
   let match: GooglePerson | undefined;
   const duplicates = new Map<string, { number: string; name: string }>();
@@ -284,6 +283,10 @@ export async function syncContact(c: Config, input: Contact, options?: {
   if (match && options?.group && !match.memberships?.some(item => item.contactGroupMembership?.contactGroupResourceName === options.group)) {
     throw new ContactError(409, 'This Google contact is outside the selected label.');
   }
+  if (match && options?.composeNote) {
+    const sizeFields = fields + ',memberships,addresses,emailAddresses,organizations,urls,userDefined,birthdays,events,relations,interests,skills,nicknames,occupations,locations';
+    match = await call<GooglePerson>(match.resourceName + '?personFields=' + sizeFields);
+  }
   if (match) options?.check?.(match);
   const conflict = [...duplicates].find(([id]) => id !== match?.resourceName)?.[1];
   if (conflict) {
@@ -312,6 +315,11 @@ export async function syncContact(c: Config, input: Contact, options?: {
       type: reviewPhone(input.phone, true).type === 'Mobile' ? 'mobile' : 'other' },
       ...input.additionalPhones.map(item => ({ value: originalByNumber.get(item.phone) ?? internationalPhone(item.phone), type: item.name })), ...extraPhones],
     biographies: input.note ? [{ value: input.note, contentType: 'TEXT_PLAIN' }] : [] };
+  const overhead = Buffer.byteLength(JSON.stringify({ ...match, ...managed, biographies: [] }), 'utf8') + 8192;
+  const available = Math.max(0, googleContactBytes - overhead);
+  const note = options?.composeNote ? options.composeNote(match, available) : input.note;
+  if (Buffer.byteLength(note, 'utf8') > available) throw new ContactError(409, 'The note exceeds Google contact space. It remains saved in CRM.');
+  managed.biographies = note ? [{ value: note, contentType: 'TEXT_PLAIN' }] : [];
   if (match) {
     if (!/^people\/[a-z\d_-]+$/i.test(match.resourceName) || !match.metadata?.sources?.length) throw new ContactError(409, 'The linked Google contact needs review.');
     return await call<GooglePerson>(match.resourceName + ':updateContact?updatePersonFields=names,phoneNumbers,biographies,clientData&personFields=' + requestedFields, 'PATCH',

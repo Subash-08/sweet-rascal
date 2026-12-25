@@ -1,3 +1,4 @@
+import { queueCustomerHistory } from './customer-contact-history';
 import 'server-only';
 import { allocateInvoiceNumber } from './invoice-sequence';
 import { randomUUID } from 'node:crypto';
@@ -380,8 +381,9 @@ export async function orderCommand(input: unknown, user: WorkspaceUser) {
         payments: order.payments ?? [], taxRate: order.taxRate!, business: { ...settings, taxRate: order.taxRate! },
         tableName: menu.tables.find(row => row.id === order.table)?.name,
         gstReview: { at: now, by: user.name, reason: 'Automatically included' } };
-      await InvoiceModel.create([{ _id: id, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
+      await InvoiceModel.create([{ _id: id, contactHistory: true, orderId: order.id, date: day, payload: snapshot(bill) }], { session });
     }
+    if (bill) await queueCustomerHistory(order.guestId, session);
     await OrderModel.updateOne({ _id: order.id }, { $set: { payload: snapshot(order), status: order.status, table: order.table, occupied: order.kind === 'Room guest food' ? Boolean(order.roomTables?.length) : occupiesTable(order), revision: order.revision },
       ...(!existing && command.requestId ? { $setOnInsert: { requestId: command.requestId } } : {}) }, { upsert: true, session });
     await AuditModel.create([{ actor: user.name, action: command.action, entityId: order.id, detail: changes.join(' · ') }], { session });
@@ -406,6 +408,10 @@ export async function linkBilledCustomer(input: unknown, user: WorkspaceUser) {
     if (await RefundModel.exists({ billId: invoice._id, 'payload.cancelled': true }).session(session)) throw new ApiError(409, 'This bill was cancelled.');
     const guest = await CustomerModel.findOne({ _id: customerId, archivedAt: null }).select('name phone').session(session).lean();
     if (!guest) throw new ApiError(404, 'Choose an existing customer.');
+    if (invoice.contactHistory) {
+      await InvoiceModel.updateOne({ _id: invoice._id }, { $set: { contactHistoryCustomer: customerId } }, { session });
+      await queueCustomerHistory(customerId, session);
+    }
     const entry = event(user, 'Customer linked after billing', guest.name);
     const updated: Visit = { ...order, guestId: customerId, guest: order.guest?.trim() ? order.guest : guest.name, guestPhone: order.guestPhone?.trim() ? order.guestPhone : guest.phone,
       guestDetails: 'Collected', revision: record.revision + 1, updatedAt: entry.at, events: [...(order.events ?? []), entry] };
@@ -445,6 +451,7 @@ export async function refundCommand(input: unknown, user: WorkspaceUser) {
     const refund: Refund = { ...adjustment, salesAmount, taxAmount: salesRemaining ? Math.round(taxRemaining * salesAmount / salesRemaining) : 0,
       tipAmount: value.amount - salesAmount, at: new Date().toISOString(), actor: user.name };
     await RefundModel.create([{ _id: value.id, billId: value.billId, payload: refund }], { session });
+    if (invoice.contactHistory) await queueCustomerHistory(invoice.contactHistoryCustomer ?? bill.order.guestId, session);
     const storedOrder = await OrderModel.findById(bill.order.id).session(session).lean();
     let order: Visit | undefined;
     if (storedOrder) {
@@ -607,8 +614,12 @@ export async function correctBill(input: unknown, user: WorkspaceUser) {
       returnedTaxAtCorrection: amountChanged ? refunds.reduce((sum, row) => sum + row.taxAmount, 0) + (refund?.taxAmount ?? 0) : previous.returnedTaxAtCorrection ?? 0 };
     const entry = { id: value.id, request: JSON.stringify(value), reason: value.reason, actor: user.name, at,
       before: previous, after: bill, difference, method: value.method };
-    await InvoiceModel.updateOne({ _id: record._id }, { $set: { correctedPayload: snapshot(bill), correctionVersion: bill.correctionVersion },
+    await InvoiceModel.updateOne({ _id: record._id }, { $set: { correctedPayload: snapshot(bill), correctionVersion: bill.correctionVersion, ...(record.contactHistory ? { contactHistoryCustomer: guestId } : {}) },
       $push: { corrections: snapshot(entry) } }, { session });
+    if (record.contactHistory) {
+      if ((record.contactHistoryCustomer ?? previous.order.guestId) !== guestId) await queueCustomerHistory(record.contactHistoryCustomer ?? previous.order.guestId, session);
+      await queueCustomerHistory(guestId, session);
+    }
     const updated: Visit = { ...current, guestId, guest: order.guest, guestPhone, guestDetails: guestId || order.guest || guestPhone ? 'Collected' : current.guestDetails,
       items: order.items, discount: order.discount, payments, revision: stored.revision + 1, updatedAt: at,
       events: [...(current.events ?? []), event(user, 'Issued bill corrected', previous.id + ' · ' + value.reason)] };

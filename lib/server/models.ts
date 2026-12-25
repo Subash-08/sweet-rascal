@@ -37,7 +37,7 @@ const customerSchema = new Schema({
   companions: { type: [companionSchema], default: [] },
   assigned: { type: String, enum: ['Owner', 'Staff'], required: true },
   sync: { type: String, enum: ['Synced', 'Sync pending', 'No phone'], required: true },
-  syncConfirmedAt: String, syncIssue: String,
+  syncConfirmedAt: String, syncIssue: String, googleHistoryNote: String, googleHistoryManual: String,
   archivedAt: Date,
   googleLink: { type: new Schema({
     scope: { type: String, required: true }, group: { type: String, required: true },
@@ -101,8 +101,9 @@ orderSchema.index({ 'payload.payments.date': -1 });
 orderSchema.index({ 'payload.advance.date': -1 });
 orderSchema.index({ 'payload.paymentReversals.date': -1 });
 orderSchema.index({ 'payload.paymentReversals.payment.date': -1 });
-const invoiceSchema = new Schema({ _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true },
+const invoiceSchema = new Schema({ contactHistory: Boolean, contactHistoryCustomer: String, _id: String, orderId: { type: String, required: true }, date: { type: String, required: true }, payload: { type: Schema.Types.Mixed, required: true },
   correctedPayload: Schema.Types.Mixed, correctionVersion: { type: Number, default: 0 }, corrections: { type: [Schema.Types.Mixed], default: [] } }, options);
+invoiceSchema.index({ contactHistoryCustomer: 1, contactHistory: 1 });
 invoiceSchema.index({ orderId: 1 }, { unique: true });
 invoiceSchema.index({ date: -1, _id: -1 });
 invoiceSchema.index({ 'payload.order.guestId': 1, date: -1, _id: -1 });

@@ -37,7 +37,6 @@ export function catalogDishTypes(dishes: Dish[], saved?: string[]) {
   return saved ?? [...new Set([...defaultDishTypes, ...dishes.map(dish => dish.kind)])];
 }
 export type Line = { id: string; name: string; price: number; quantity: number; note?: string; priceReason?: string; servedQuantity?: number };
-export const contactNoteMaxLength = 10000;
 export type Guest = { id: string; name: string; middleName?: string | null; surname?: string | null; phone: string; phoneOriginal?: string | null; notes: string; contactNote?: string; companions: {id?: string; name: string; surname?: string | null; phone: string; phoneOriginal?: string | null; saveToGoogle?: boolean; googleMode?: 'grouped' | 'separate' | 'none' | null}[]; sync: 'Synced' | 'Sync pending' | 'No phone'; syncConfirmedAt?: string; syncIssue?: string; assigned: Role; revision?: number; archivedAt?: string };
 export const contactFullName = ({ name, middleName, surname }: { name: string; middleName?: string | null; surname?: string | null }) =>
   [name, middleName, surname].filter(Boolean).join(' ');

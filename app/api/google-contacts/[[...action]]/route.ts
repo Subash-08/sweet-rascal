@@ -3,6 +3,8 @@ import {
   callbackPath, config, googleContactStatus, ContactError, contactInput, contactScope, cookieName, identity, matchSecret,
   pkceChallenge, randomValue, saveConnection, sign, singleContactWrite, stateCookie, syncContact, token, verify, type ContactRole,
 } from '../../../../lib/google-contacts-server';
+import { composeContactNote, manualGoogleNote } from '../../../../lib/contact-history';
+import { customerContactVisits } from '../../../../lib/server/customer-contact-history';
 import { currentUser } from '../../../../lib/server/auth';
 import { BusinessModel, CustomerModel } from '../../../../lib/server/models';
 import { databaseConfigured } from '../../../../lib/server/database';
@@ -155,7 +157,7 @@ export async function POST(request: NextRequest, context: Context) {
     if (action === 'sync') {
       const connectedWorkspace = databaseConfigured();
       // The connected workspace sends only an ID. The preview sends the full note and labeled numbers.
-      const payload = await readContactBody(request, connectedWorkspace ? 4096 : 32_768);
+      const payload = await readContactBody(request, connectedWorkspace ? 4096 : 524_288);
       if (connectedWorkspace) {
         const id = (payload as { id?: unknown } | null)?.id;
         if (typeof id !== 'string') return response({ message: 'Choose a saved customer.' }, 400);
@@ -181,13 +183,27 @@ export async function POST(request: NextRequest, context: Context) {
             const active = await labelConnection(settings);
             checkLabelLink(settings, active?.group, customer.googleLink);
             let googleLink = customer.googleLink ?? undefined;
+            const visits = await customerContactVisits(id);
+            let savedGoogleNote: string | undefined;
             if (!validated.some(contact => contact.id === id) && googleLink) throw new ContactError(409, 'A linked contact needs a main mobile number.');
             for (const contact of validated) {
               const primary = contact.id === id;
               const currentLink = primary ? googleLink : undefined;
               const options = primary && active ? { group: active.group, resource: currentLink?.resource,
                 check: currentLink ? (person: Parameters<typeof requireCurrentGoogleContact>[0]) => requireCurrentGoogleContact(person, currentLink, contact.middleName) : undefined } : undefined;
-              const result = await syncContact(settings, contact, options);
+              const composeNote = primary ? (person: Parameters<typeof requireCurrentGoogleContact>[0] | undefined, available: number) => {
+                try {
+                  const remote = person?.biographies?.[0]?.value ?? '';
+                  const remoteManual = manualGoogleNote(remote, customer.googleHistoryNote ?? undefined);
+                  const baseline = customer.googleHistoryManual ?? customer.contactNote;
+                  if (person && remoteManual.trim() !== baseline.trim() && remoteManual.trim() !== customer.contactNote.trim()) {
+                    throw new Error('Manual notes changed in Google. Use Settings → Sync now to review them before sending CRM changes.');
+                  }
+                  return composeContactNote([customer.name, customer.middleName, customer.surname].filter(Boolean).join(' '), customer.contactNote, visits, available).note;
+                } catch (error) { throw new ContactError(409, error instanceof Error ? error.message : 'Review contact note size.'); }
+              } : undefined;
+              const result = await syncContact(settings, contact, { ...options, composeNote });
+              if (primary) savedGoogleNote = result.biographies?.[0]?.value ?? '';
               if (primary && active) {
                 googleLink = syncedGoogleLink(settings, active.group, result,
                   Boolean(currentLink && legacyContactFingerprint(currentLink) && contact.middleName === undefined)) ?? googleLink;
@@ -195,7 +211,7 @@ export async function POST(request: NextRequest, context: Context) {
             }
             const at = new Date().toISOString();
             const updated = await CustomerModel.updateOne({ _id: id, revision: customer.revision },
-              { $set: { sync: 'Synced', syncConfirmedAt: at, ...(googleLink ? { googleLink } : {}) }, $unset: { syncIssue: 1 } });
+              { $set: { sync: 'Synced', syncConfirmedAt: at, ...(googleLink ? { googleLink } : {}), ...(savedGoogleNote !== undefined ? { googleHistoryNote: savedGoogleNote, googleHistoryManual: customer.contactNote } : {}) }, $unset: { syncIssue: 1 } });
             if (!updated.matchedCount) throw new ContactError(409, 'Customer changed during sync. Save or retry the latest details.');
             return at;
           });

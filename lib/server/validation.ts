@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { companionGoogleMode, contactNoteMaxLength } from '../demo';
+import { companionGoogleMode } from '../demo';
 import { parseContactPhone, phoneHelp } from '../phone';
 
 export const mobileNumberInput = z.string().transform((value, ctx) => {
@@ -14,7 +14,7 @@ const id = z.string().regex(/^(guest|companion)-[a-f\d-]{36}$/i);
 const surname = z.string().trim().max(120).optional();
 export const customerInput = z.object({
   id, name: z.string().trim().min(1).max(120), middleName: z.string().trim().max(120).optional(), surname, phone, phoneOriginal: z.string().max(64).optional(),
-  notes: z.string().max(2000).default(''), contactNote: z.string().max(contactNoteMaxLength, 'Phone contact note must be 10,000 characters or fewer.').default(''),
+  notes: z.string().max(2000).default(''), contactNote: z.string().default(''),
   companions: z.array(z.object({ id, name: z.string().trim().min(1).max(120), surname, phone: phone.refine(Boolean), phoneOriginal: z.string().max(64).optional(), saveToGoogle: z.boolean().optional(),
     googleMode: z.enum(['grouped', 'separate', 'none']).optional() })).max(10).default([]),
   revision: z.number().int().nonnegative().optional(),

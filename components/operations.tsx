@@ -240,7 +240,7 @@ export function GuestEditor({ guest, guests, role, sync, save, close, preview = 
     <SurnameFields field="surname" surname={guest?.surname} newContact={!guest} defaultSurname={defaultSurname} />
     <Field label="Phone number (optional)"><input name="phone" type="tel" autoComplete="tel" maxLength={64} placeholder="e.g. +91 98765 43210" defaultValue={guest?.phone} aria-describedby="customer-phone-format" /></Field>
     <p className="hint wide" id="customer-phone-format">For numbers outside India, include the country code with +.</p>
-    <ContactNote initial={guest?.contactNote} onActiveChange={setDictating} />
+    <ContactNote customerId={!preview ? guest?.id : undefined} initial={guest?.contactNote} onActiveChange={setDictating} />
     <p className="hint wide"><Smartphone size={15} /> {preview ? 'Preview only. No Google contact is created.' : guest && isSampleGuest(guest.id) ? 'Add a new customer to test Google Contacts.' : sync ? 'Google sync includes the main number, any selected additional numbers, and the phone contact note.' : 'Automatic contact sync is off in Settings.'}</p>
     <div className="wide"><div className="section-head"><h3>Additional contacts</h3><button type="button" className="btn secondary compact" disabled={companions.length >= 10} onClick={() => setCompanions([...companions, { id: recordId('companion'), name: '', phone: '', googleMode: 'grouped' }])}><Plus size={14} /> Add</button></div>
       {companions.map((item, index) => {

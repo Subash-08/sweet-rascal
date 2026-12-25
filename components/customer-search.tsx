@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
+import { CustomerContactHistory } from './customer-contact-history';
 import { Search, X } from 'lucide-react';
 import { contactFullName, type Guest } from '../lib/demo';
 import { customerPhonePattern } from '../lib/phone';
@@ -47,6 +48,7 @@ export function CustomerSearch({ guests, connected, selected, onSelect, emptyMes
   }}>
     <label htmlFor={id}>Find customer</label>
     {selected?.id && <div className="customer-selected"><span>{selected.name}</span><button type="button" className="icon-button" aria-label="Clear selected customer" onClick={() => onSelect()}><X size={16} /></button></div>}
+    {connected && selected?.id && <CustomerContactHistory key={selected.id} customerId={selected.id} />}
     <div className="search"><Search size={17} aria-hidden="true" /><input id={id} name="customerSearch" role="combobox" autoComplete="off"
       aria-expanded={open} aria-controls={id + '-results'} aria-autocomplete="list" aria-activedescendant={open && items[active] ? id + '-option-' + active : undefined}
       value={query} placeholder="Search name or phone…" onChange={event => { setQuery(event.target.value); setOpen(true); }} onFocus={() => setOpen(true)}

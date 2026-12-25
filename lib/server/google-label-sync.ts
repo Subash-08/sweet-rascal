@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { activeContactLabel, ContactError, googleContactClient, googleContactScope, googleNameParts, marker, sign, verify, type Config, type GooglePerson } from '../google-contacts-server';
-import { companionGoogleMode, contactFullName, contactNoteMaxLength, type Guest } from '../demo';
+import { companionGoogleMode, contactFullName, type Guest } from '../demo';
+import { manualGoogleNote } from '../contact-history';
 import { reviewPhone, storagePhone, type PhoneReview } from '../phone';
 import { CustomerModel, IntegrationModel } from './models';
 import { transaction } from './operations';
@@ -24,9 +25,10 @@ function contactFingerprint({ name, middleName, surname, phone, contactNote, ext
   return legacy ? fingerprint(fields) : 'v2:' + fingerprint([...fields, middleName]);
 }
 
-function customerFingerprint(customer: Pick<Guest, 'name' | 'middleName' | 'surname' | 'phone' | 'companions'> & { contactNote?: string | null }, legacy = false) {
+function customerFingerprint(customer: Pick<Guest, 'name' | 'middleName' | 'surname' | 'phone' | 'companions'> & { contactNote?: string | null; googleHistoryNote?: string | null; googleHistoryManual?: string | null }, legacy = false) {
   return contactFingerprint({ name: customer.name, middleName: customer.middleName ?? '', surname: customer.surname ?? '', phone: customer.phone,
-    contactNote: customer.contactNote ?? '', extra: customer.companions.filter(person => companionGoogleMode(person) === 'grouped')
+    contactNote: customer.googleHistoryNote && customer.contactNote === customer.googleHistoryManual
+      ? customer.googleHistoryNote : customer.contactNote ?? '', extra: customer.companions.filter(person => companionGoogleMode(person) === 'grouped')
       .map(({ name, phone }) => ({ name, phone })) }, legacy);
 }
 
@@ -38,7 +40,6 @@ function readPerson(person: GooglePerson, checks = reviewPersonPhones(person)): 
   const { name, middleName, surname } = googleNameParts(person.names);
   const contactNote = person.biographies?.[0]?.value?.trim() ?? '';
   if (!name || [name, middleName, surname].some(part => part.length > 120)) return 'Review the name fields in Google Contacts.';
-  if (contactNote.length > contactNoteMaxLength) return 'The phone contact note is longer than 10,000 characters.';
   const numbers = person.phoneNumbers ?? [];
   const primary = numbers.findIndex(number => number.metadata?.primary);
   const phones = checks.map(storagePhone);
@@ -138,7 +139,7 @@ async function reviewLabel(config: Config, group: string) {
     { 'googleLink.scope': scope, 'googleLink.resource': { $in: resources } },
     { _id: { $in: candidates.flatMap(item => item.markerId?.startsWith('guest-') ? [item.markerId] : []) } },
     { phone: { $in: values } }, { 'companions.phone': { $in: values } }] })
-    .select('_id name middleName surname phone contactNote companions googleLink revision archivedAt').lean();
+    .select('_id name middleName surname phone contactNote companions googleLink googleHistoryNote googleHistoryManual sync revision archivedAt').lean();
   const byGoogle = new Map(customers.filter(row => row.googleLink?.scope === scope).map(row => [row.googleLink!.resource, row]));
   const byId = new Map(customers.map(row => [row._id, row]));
   const byPhone = new Map<string, Set<string>>();
@@ -225,11 +226,16 @@ export async function labelAction(config: Config, action: 'preview' | 'import' |
       issues.push({ ...row, status: 'review', issue: 'Both Google and Sweet Rascal have edits. Compare them before saving either version.' });
       continue;
     }
-    const { extra, ...fields } = data;
+    const remoteNote = data.contactNote;
+    let manualNote = remoteNote;
+    try { manualNote = manualGoogleNote(remoteNote, existing?.googleHistoryNote ?? undefined); }
+    catch (error) { issues.push({ ...row, status: 'review', issue: error instanceof Error ? error.message : 'Review the Google note.' }); continue; }
+    const { extra, ...fields } = { ...data, contactNote: manualNote };
     const companions = [...(existing?.companions ?? []).filter(person => companionGoogleMode(person) !== 'grouped'),
       ...extra.map(person => ({ ...person, id: existing?.companions.find(old => companionGoogleMode(old) === 'grouped' && old.phone === person.phone)?.id ?? 'companion-' + randomUUID(), googleMode: 'grouped' as const }))];
     if (companions.length > 10) { issues.push({ ...row, status: 'review', issue: 'This update would exceed the CRM’s 10 additional contacts.' }); continue; }
-    const values = { ...fields, companions, nameKey: contactFullName(fields).toLocaleLowerCase('en-IN'), sync: 'Synced' as const, syncConfirmedAt: now, googleLink: link, changedBy: actor };
+    const values = { ...fields, companions, nameKey: contactFullName(fields).toLocaleLowerCase('en-IN'), sync: existing?.sync === 'Sync pending' ? 'Sync pending' as const : 'Synced' as const, syncConfirmedAt: existing?.sync === 'Sync pending' ? undefined : now, googleLink: link,
+      ...(existing?.googleHistoryNote ? { googleHistoryNote: remoteNote, googleHistoryManual: manualNote } : {}), changedBy: actor };
     staged.push({ row, existing, values });
   }
   // Serial per-contact saves add a network round trip for every row. Check

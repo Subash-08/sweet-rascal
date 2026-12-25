@@ -1,3 +1,7 @@
+import { canManageBilling } from '../../../../lib/staff-access';
+import { after } from 'next/server';
+import { config as contactConfig } from '../../../../lib/google-contacts-server';
+import { customerContactVisits } from '../../../../lib/server/customer-contact-history';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z, ZodError } from 'zod';
@@ -109,6 +113,12 @@ export async function GET(request: NextRequest, context: Context) {
     if (action === 'room-food') return json(await readRoomFood(user, id));
     if (action === 'order-list') return json(await orderList(request.nextUrl.searchParams, user));
     if (action === 'history') return json(await historyPage(request.nextUrl.searchParams, user));
+    if (action === 'customer-note-history' && id) {
+      const customer = await CustomerModel.findById(id).select('name middleName surname contactNote').lean();
+      if (!customer) throw new ApiError(404, 'Customer not found.');
+      const visits = await customerContactVisits(id);
+      return json({ name: contactFullName(customer), manual: customer.contactNote, visits: canManageBilling(user.role, user.access) ? visits : visits.filter(visit => visit.issuedDate === serviceDay()), restricted: !canManageBilling(user.role, user.access) });
+    }
     if (action === 'customer-bills' && id) return json({ items: await recentCustomerBills(id, user) });
     if (action === 'export') return await exportHistory(request.nextUrl.searchParams, user, request.signal);
     if (action === 'overview') return json(await overview(request.nextUrl.searchParams, user));
@@ -193,6 +203,23 @@ export async function GET(request: NextRequest, context: Context) {
 }
 
 export async function POST(request: NextRequest, context: Context) {
+  function billingResponse<T extends { bill?: { order: { guestId: string } }; order?: { guestId: string }; account?: { bill?: unknown; guestId: string }; booking?: { invoice?: unknown; guest: { id: string } } }>(result: T) {
+    const customerId = result.bill?.order.guestId || (result.account?.bill ? result.account.guestId : '') || (result.booking?.invoice ? result.booking.guest.id : '') || result.order?.guestId;
+    const settings = contactConfig();
+    if (customerId && settings?.mongo) {
+      const cookie = request.headers.get('cookie') ?? '';
+      after(async () => {
+        try {
+          const enabled = await BusinessModel.exists({ _id: 'restaurant', contactSync: true });
+          const pending = enabled && await CustomerModel.exists({ _id: customerId, archivedAt: null, sync: 'Sync pending' });
+          if (pending) await fetch(settings.origin + '/api/google-contacts/sync', { method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: settings.origin, Cookie: cookie },
+            body: JSON.stringify({ id: customerId }), signal: AbortSignal.timeout(45_000) });
+        } catch { /* Billing is committed. Pending contacts can be retried from Customers. */ }
+      });
+    }
+    return json(result);
+  }
   const [action] = (await context.params).action ?? [];
   try {
     checkOrigin(request);
@@ -244,7 +271,7 @@ export async function POST(request: NextRequest, context: Context) {
     }
     if (action === 'room-booking') {
       await business();
-      return json(await changeRoomBooking(input, user));
+      return billingResponse(await changeRoomBooking(input, user));
     }
     // Accommodation owns its issued bills and payment history.
     if (['orders', 'checkout-payment', 'link-billed-customer', 'correct-bill', 'refunds'].includes(action)) {
@@ -254,7 +281,7 @@ export async function POST(request: NextRequest, context: Context) {
         throw new ApiError(409, 'Manage accommodation bills in Room booking.');
       }
     }
-    if (action === 'link-billed-customer') return json(await linkBilledCustomer(input, user));
+    if (action === 'link-billed-customer') return billingResponse(await linkBilledCustomer(input, user));
     if (action === 'customer-archive') {
       const { id, archived, revision } = z.object({ id: z.string().min(1).max(100), archived: z.boolean(), revision: z.number().int().nonnegative() }).parse(input);
       const customer = await transaction(async session => {
@@ -277,11 +304,11 @@ export async function POST(request: NextRequest, context: Context) {
       if (user.access === 'billing') throw new ApiError(403, 'This account cannot change food prices or dining tables.');
       return json(await saveCatalog(input, user));
     }
-    if (action === 'room-food') return json(await changeRoomFood(input, user));
+    if (action === 'room-food') return billingResponse(await changeRoomFood(input, user));
     if (action === 'checkout-payment') return json(await changeCheckoutPayment(input, user));
-    if (action === 'orders') return json(await orderCommand(input, user));
-    if (action === 'correct-bill') return json(await correctBill(input, user));
-    if (action === 'refunds') return json(await refundCommand(input, user));
+    if (action === 'orders') return billingResponse(await orderCommand(input, user));
+    if (action === 'correct-bill') return billingResponse(await correctBill(input, user));
+    if (action === 'refunds') return billingResponse(await refundCommand(input, user));
     if (action === 'profile') {
       if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 120) throw new ApiError(400, 'Enter a name of up to 120 characters.');
       await UserModel.updateOne({ _id: user.id }, { $set: { name: input.name.trim() } });
