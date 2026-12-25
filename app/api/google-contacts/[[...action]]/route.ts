@@ -120,6 +120,18 @@ export async function POST(request: NextRequest, context: Context) {
       return next;
     }
     if (!role) return response({ message: 'Unlock Google Contacts on this browser before syncing.' }, 401);
+    if (action === 'pending') {
+      if (role !== 'owner' || !settings.mongo) return response({ message: 'Only the Owner can sync pending contacts.' }, 403);
+      const payload = await readContactBody(request, 4096) as { after?: unknown };
+      const after = typeof payload?.after === 'string' ? payload.after : '';
+      if (after.length > 200) return response({ message: 'Invalid pending contact cursor.' }, 400);
+      const rows = await CustomerModel.find({ archivedAt: null, sync: 'Sync pending',
+        ...(after ? { _id: { $gt: after } } : {}) }).select('_id name middleName surname phone companions').sort({ _id: 1 }).limit(101).lean();
+      const page = rows.slice(0, 100);
+      return response({ items: page.filter(row => googleContactsForGuest({ ...row, id: row._id }).length)
+        .map(row => ({ id: row._id, name: [row.name, row.middleName, row.surname].filter(Boolean).join(' ') })),
+        next: rows.length > 100 ? page[page.length - 1]._id : null });
+    }
     if (action === 'authorize') {
       if (role !== 'owner') return response({ message: 'Only the owner can connect the Google account.' }, 403);
       const flow = { state: randomValue(), verifier: randomValue(), exp: Date.now() + 600_000 };
@@ -162,6 +174,10 @@ export async function POST(request: NextRequest, context: Context) {
             if (!await CustomerModel.exists({ _id: id, revision: customer.revision, archivedAt: null })) {
               throw new ContactError(409, 'This customer changed. Reopen the record before syncing.');
             }
+            // Recheck after taking the shared write lock: another tab or auto-sync may have finished.
+            if (await CustomerModel.exists({ _id: id, revision: customer.revision, sync: 'Synced', syncConfirmedAt: { $exists: true } })) {
+              return customer.syncConfirmedAt || new Date().toISOString();
+            }
             const active = await labelConnection(settings);
             checkLabelLink(settings, active?.group, customer.googleLink);
             let googleLink = customer.googleLink ?? undefined;
@@ -185,7 +201,7 @@ export async function POST(request: NextRequest, context: Context) {
           });
           return response({ synced: true, syncConfirmedAt: confirmedAt });
         } catch (error) {
-          await CustomerModel.updateOne({ _id: id, revision: customer.revision }, { $set: { sync: 'Sync pending', syncIssue: error instanceof ContactError ? error.message : 'Contact sync failed. Retry.' }, $unset: { syncConfirmedAt: 1 } });
+          await CustomerModel.updateOne({ _id: id, revision: customer.revision, sync: 'Sync pending' }, { $set: { sync: 'Sync pending', syncIssue: error instanceof ContactError ? error.message : 'Contact sync failed. Retry.' }, $unset: { syncConfirmedAt: 1 } });
           throw error;
         }
       }

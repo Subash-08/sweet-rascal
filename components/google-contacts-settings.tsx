@@ -18,7 +18,7 @@ export async function contactRequest(action: string, data: object = {}) {
       : 'Google Contacts took too long to respond. Please try again.'), { status: 504 });
   }
   const payload = await result.json().catch(() => null);
-  if (!result.ok || !payload) throw new Error(payload?.message || 'Google Contacts could not complete the request.');
+  if (!result.ok || !payload) throw Object.assign(new Error(payload?.message || 'Google Contacts could not complete the request.'), { status: result.status });
   return payload;
 }
 

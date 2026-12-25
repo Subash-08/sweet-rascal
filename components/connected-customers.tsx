@@ -10,6 +10,7 @@ import { downloadWorkspaceFile, workspaceRequest } from '../lib/workspace-client
 import { clickItem, DataTable, Empty, Title } from './ui';
 import { Status } from './overview';
 import { TicketCard } from './ticket-card';
+import { PendingContactSync } from './pending-contact-sync';
 import { WorkspaceSkeleton } from './workspace-skeleton';
 
 export function ConnectedCustomerBills({ customerId, onBill }: { customerId: string; onBill: (id: string) => void }) {
@@ -132,6 +133,7 @@ export function ConnectedCustomers({ refresh, add, select, canExport, archive, f
   }
   return <>
     <Title title="Customers" subtitle="Find guests by name or mobile number." action={<button className="btn primary" onClick={add}><Plus size={17} aria-hidden="true" /> Add customer</button>} />
+    {!archived && <PendingContactSync onUpdated={() => setRetry(value => value + 1)} />}
     <section className="panel customer-directory">
       {archive && <div className="chips" role="group" aria-label="Customer status">
         <button type="button" className={!archived ? 'active' : ''} aria-pressed={!archived} onClick={() => navigate(query, 1, false, false)}>Active</button>
